@@ -101,12 +101,13 @@ remove ads. No subscriptions, and never an ad while the camera runs.
 - [ ] Record video on the phone, so the app is useful without a PC (written; test on the iPhone:
       sound, both cameras, 4K, turning the phone, saving to Photos, then the webcam again)
 - [x] Privacy manifest, encryption answer, iPhone only, icon catalogue
-- [ ] App Store build on a rented Mac (written; run "App Store" in GitHub Actions without upload)
+- [x] App Store build on a rented Mac: "App Store" in GitHub Actions
+- [ ] Sign and upload that build (needs the developer account)
 - [x] Store texts and the steps to submit: `docs/store/README.md`
 - [ ] You: real screenshots for `scripts/store-screenshots.sh`, and a demo video for the reviewer
 - [ ] AUR and `.deb` packages, plus a one-command install script
-- [ ] Publish `site/` (help and privacy policy) as the public repo `pluglens-site` with GitHub Pages.
-      The app links to it, so do this before submitting
+- [x] Publish `site/` (help and privacy policy): https://youssef3id.github.io/pluglens-site/
+      After changing `site/`, copy it to the public repo `pluglens-site` too
 - [ ] Landing page: screenshots, demo video, PC install steps
 - [ ] Only with ads: tracking permission, consent for users in Europe, new privacy policy
 - [ ] You: join the Apple Developer Program (about $99 a year); an AdMob account only when adding ads
