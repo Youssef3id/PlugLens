@@ -1,10 +1,11 @@
-//! The window: live preview on the left, camera controls on the right.
+//! The window: live preview with quick controls, and all settings on the right.
 
 use crate::settings::{Info, Mode, Settings, Store};
+use crate::style;
 use crate::webcam::{self, Link, PREVIEW_SIZE, Shared};
 use crate::wifi::{self, Wifi};
 use crate::{Result, explain};
-use eframe::egui::{self, Color32, RichText, Slider};
+use eframe::egui::{self, RichText, Slider};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,7 +34,7 @@ pub fn run(
         "PlugLens",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            style::apply(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let _ = shared
                 .on_change
@@ -56,6 +57,8 @@ pub fn run(
                 worker: Some(thread),
                 wifi,
                 code: None,
+                show_controls: true,
+                tab: Tab::Camera,
                 store,
                 preset_name: String::new(),
                 picture: None,
@@ -82,6 +85,8 @@ struct Window {
     wifi: Option<Arc<Wifi>>,
     /// The QR code, while its window is open.
     code: Option<egui::TextureHandle>,
+    show_controls: bool,
+    tab: Tab,
     store: Store,
     preset_name: String,
     picture: Option<egui::TextureHandle>,
@@ -117,49 +122,26 @@ impl eframe::App for Window {
         }
 
         let before = self.store.clone();
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if self.wifi.is_some() && ui.button("Connect by Wi-Fi").clicked() {
-                    self.store.wifi = true;
-                    self.show_code(ui.ctx());
-                }
-                status_bar(ui, streaming, &status, fps, mbit, info.as_ref());
-            });
-            if let Some(problem) = &self.problem {
-                ui.colored_label(Color32::LIGHT_RED, problem);
-            }
-        });
-        egui::Panel::right("controls")
-            .default_size(340.0)
-            .min_size(300.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().slider_width = 170.0;
-                        let s = &mut self.store.current;
-                        match &info {
-                            Some(info) => camera_controls(ui, s, info),
-                            None => {
-                                ui.add_space(8.0);
-                                ui.weak("Camera controls appear when the iPhone is connected.");
-                            }
-                        }
-                        picture_controls(ui, s);
-                        self.presets(ui);
-                    });
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            let area = ui.available_size();
-            ui.centered_and_justified(|ui| match &self.picture {
-                Some(t) => {
-                    ui.add(egui::Image::new(t).fit_to_exact_size(area));
-                }
-                None => {
-                    ui.label(RichText::new(&status).size(18.0));
-                }
-            });
-        });
+        let live = Live {
+            on: streaming,
+            status,
+            fps,
+            mbit,
+            info,
+        };
+        egui::Panel::top("header")
+            .frame(style::bar())
+            .show(ui, |ui| self.header(ui, &live));
+        if self.show_controls {
+            egui::Panel::right("controls")
+                .frame(style::side())
+                .resizable(false)
+                .exact_size(340.0)
+                .show(ui, |ui| self.controls(ui, live.info.as_ref()));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(style::BACK).inner_margin(16))
+            .show(ui, |ui| self.stage(ui, &live));
 
         self.wifi_window(ui.ctx(), streaming);
 
@@ -252,10 +234,10 @@ impl Window {
                     ui.add(egui::Image::new(&code).fit_to_exact_size(egui::vec2(300.0, 300.0)));
                 });
                 if streaming {
-                    ui.colored_label(Color32::LIGHT_GREEN, "Connected");
+                    ui.colored_label(style::GOOD, "Connected");
                 }
                 if let Some(problem) = wifi.problem() {
-                    ui.colored_label(Color32::LIGHT_RED, problem);
+                    ui.colored_label(style::BAD, problem);
                 }
                 ui.weak("Do not share this code: it lets a phone connect to this PC.");
                 if firewall_is_on() {
@@ -286,45 +268,208 @@ impl Window {
         }
     }
 
-    fn presets(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Presets");
-        let mut remove = None;
-        for (name, preset) in &self.store.presets {
-            ui.horizontal(|ui| {
-                if ui.button(name).on_hover_text("Use this preset").clicked() {
-                    self.store.current = preset.clone();
+    fn header(&mut self, ui: &mut egui::Ui, live: &Live) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("PlugLens").size(18.0).strong());
+            ui.add_space(8.0);
+            let (text, colour) = match live.on {
+                true => ("Live", style::GOOD),
+                false => ("Waiting for the phone", style::WARN),
+            };
+            style::pill(ui, text, colour);
+            if live.on {
+                let size = live.info.as_ref().and_then(|i| i.mode.as_ref());
+                let size = size.map_or(String::new(), |m| match m.resolution.as_str() {
+                    "4k" => "4K   ".into(),
+                    other => format!("{other}   "),
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "{size}{:.0} fps   {:.0} Mbit/s",
+                        live.fps, live.mbit
+                    ))
+                    .color(style::DIM),
+                );
+                warnings(ui, live.info.as_ref());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = if self.show_controls {
+                    "Hide controls"
+                } else {
+                    "Show controls"
+                };
+                if ui.button(text).clicked() {
+                    self.show_controls = !self.show_controls;
                 }
-                if ui.small_button("Delete").clicked() {
-                    remove = Some(name.clone());
+                if self.wifi.is_some() && ui.button("Wi-Fi").clicked() {
+                    self.open_wifi(ui.ctx());
+                }
+            });
+        });
+        if let Some(problem) = &self.problem {
+            ui.colored_label(style::BAD, problem);
+        }
+    }
+
+    fn open_wifi(&mut self, ctx: &egui::Context) {
+        self.store.wifi = true;
+        self.show_code(ctx);
+    }
+
+    /// The picture, or what to do to get one.
+    fn stage(&mut self, ui: &mut egui::Ui, live: &Live) {
+        let Some(picture) = self.picture.clone() else {
+            return self.welcome(ui, live);
+        };
+        let bar = if live.info.is_some() { 56.0 } else { 0.0 };
+        let area = ui.available_rect_before_wrap();
+        let space = egui::vec2(area.width(), (area.height() - bar).max(1.0));
+        let ratio = PREVIEW_SIZE[0] as f32 / PREVIEW_SIZE[1] as f32;
+        let width = space.x.min(space.y * ratio);
+        let size = egui::vec2(width, width / ratio);
+        let top = area.min + egui::vec2((space.x - size.x) / 2.0, (space.y - size.y) / 2.0);
+        let image = egui::Image::new(&picture).corner_radius(12);
+        ui.put(
+            egui::Rect::from_min_size(top, size),
+            image.fit_to_exact_size(size),
+        );
+        if let Some(info) = &live.info {
+            let place =
+                egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - bar + 14.0), area.max);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                quick_bar(ui, &mut self.store.current, info)
+            });
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui, live: &Live) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 170.0).max(0.0));
+            ui.label(RichText::new("Connect your iPhone").size(26.0).strong());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Open PlugLens on the phone, then choose one:").color(style::DIM),
+            );
+            ui.add_space(18.0);
+            ui.allocate_ui(egui::vec2(400.0, 0.0), |ui| {
+                style::card(ui, |ui| {
+                    ui.label(RichText::new("USB cable").strong());
+                    ui.label(
+                        RichText::new(
+                            "Best quality, up to 4K 60. Plug it in and unlock the phone.",
+                        )
+                        .color(style::DIM),
+                    );
+                });
+                if self.wifi.is_some() {
+                    style::card(ui, |ui| {
+                        ui.label(RichText::new("Wi-Fi").strong());
+                        ui.label(
+                            RichText::new("No cable. Scan a code once and it connects by itself.")
+                                .color(style::DIM),
+                        );
+                        ui.add_space(8.0);
+                        if style::main_button(ui, "Show QR code").clicked() {
+                            self.open_wifi(ui.ctx());
+                        }
+                    });
+                }
+            });
+            ui.add_space(12.0);
+            ui.label(RichText::new(&live.status).small().color(style::DIM));
+        });
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, info: Option<&Info>) {
+        let tabs = [
+            (Tab::Camera, "Camera"),
+            (Tab::Picture, "Picture"),
+            (Tab::Presets, "Presets"),
+        ];
+        style::choice(ui, &mut self.tab, &tabs, |_| true);
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Room for the scroll bar.
+                ui.set_max_width(ui.available_width() - 8.0);
+                let s = &mut self.store.current;
+                match (self.tab, info) {
+                    (Tab::Camera, Some(info)) => camera_tab(ui, s, info),
+                    (Tab::Camera, None) => {
+                        ui.label(
+                            RichText::new("These controls appear when the iPhone is connected.")
+                                .color(style::DIM),
+                        );
+                    }
+                    (Tab::Picture, _) => picture_tab(ui, s),
+                    (Tab::Presets, _) => self.presets_tab(ui),
+                }
+            });
+    }
+
+    fn presets_tab(&mut self, ui: &mut egui::Ui) {
+        let mut remove = None;
+        style::card(ui, |ui| {
+            style::title(ui, "Save these settings");
+            ui.horizontal(|ui| {
+                let field = egui::TextEdit::singleline(&mut self.preset_name)
+                    .hint_text("For example: Meeting")
+                    .desired_width(ui.available_width() - 70.0);
+                ui.add(field);
+                let name = self.preset_name.trim().to_owned();
+                if ui
+                    .add_enabled(!name.is_empty(), egui::Button::new("Save"))
+                    .clicked()
+                {
+                    let mut preset = self.store.current.clone();
+                    preset.torch = 0.0;
+                    self.store.presets.insert(name, preset);
+                    self.preset_name.clear();
+                }
+            });
+        });
+        if !self.store.presets.is_empty() {
+            style::card(ui, |ui| {
+                style::title(ui, "Your presets");
+                for (name, preset) in &self.store.presets {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Delete").clicked() {
+                                remove = Some(name.clone());
+                            }
+                            if ui.button("Use").clicked() {
+                                self.store.current = preset.clone();
+                            }
+                        });
+                    });
                 }
             });
         }
         if let Some(name) = remove {
             self.store.presets.remove(&name);
         }
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.preset_name)
-                    .hint_text("New preset name")
-                    .desired_width(170.0),
-            );
-            let name = self.preset_name.trim().to_owned();
-            if ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Save"))
-                .clicked()
-            {
-                let mut preset = self.store.current.clone();
-                preset.torch = 0.0;
-                self.store.presets.insert(name, preset);
-                self.preset_name.clear();
-            }
-        });
-        ui.add_space(8.0);
         if ui.button("Reset everything to automatic").clicked() {
             self.store.current = Settings::default();
         }
-        ui.add_space(8.0);
     }
+}
+
+/// What the stream is doing now.
+struct Live {
+    on: bool,
+    status: String,
+    fps: f64,
+    mbit: f64,
+    info: Option<Info>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Camera,
+    Picture,
+    Presets,
 }
 
 /// Its rules need root to read, so this only tells whether there may be a block.
@@ -336,256 +481,224 @@ fn firewall_is_on() -> bool {
     *ON
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).strong().size(15.0));
-    ui.add_space(2.0);
+fn warnings(ui: &mut egui::Ui, info: Option<&Info>) {
+    let Some(info) = info else { return };
+    let slow = info.mode.as_ref().is_some_and(|mode| {
+        info.bitrate_mbps > 0.0 && info.bitrate_mbps < mode.good_bitrate() * 0.3
+    });
+    if slow {
+        style::pill(ui, "Slow connection", style::WARN)
+            .on_hover_text("Choose a lower resolution or 30 fps, or use the cable");
+    }
+    match info.heat {
+        0 => {}
+        1 => _ = style::pill(ui, "Phone is warm", style::WARN),
+        _ => _ = style::pill(ui, "Phone is hot", style::BAD).on_hover_text("Let it cool down"),
+    }
 }
 
-fn status_bar(
-    ui: &mut egui::Ui,
-    streaming: bool,
-    status: &str,
-    fps: f64,
-    mbit: f64,
-    info: Option<&Info>,
-) {
-    if !streaming {
-        ui.colored_label(Color32::ORANGE, "Not connected");
-        ui.label(status);
-        return;
+fn choose_lens(s: &mut Settings, id: &str) {
+    if s.lens != id {
+        s.lens = id.into();
+        s.zoom = 1.0;
     }
-    ui.colored_label(Color32::LIGHT_GREEN, "Live");
-    ui.label(status);
-    ui.separator();
-    ui.label(format!("{fps:.0} fps   {mbit:.1} Mbit/s"));
-    let slow = |i: &Info| {
-        let mode = i.mode.as_ref()?;
-        (i.bitrate_mbps > 0.0 && i.bitrate_mbps < mode.good_bitrate() * 0.3).then_some(())
-    };
-    if info.and_then(slow).is_some() {
-        ui.colored_label(
-            Color32::YELLOW,
-            "Slow connection: choose a lower resolution or 30 fps",
-        );
-    }
-    match info.map_or(0, |i| i.heat) {
-        0 => {}
-        1 => _ = ui.colored_label(Color32::YELLOW, "iPhone is warm"),
-        _ => _ = ui.colored_label(Color32::LIGHT_RED, "iPhone is hot: let it cool down"),
-    }
+}
+
+/// The controls people reach for during a call.
+fn quick_bar(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
+    ui.horizontal(|ui| {
+        let front = s.lens == "front";
+        if ui
+            .button(if front { "Back camera" } else { "Front camera" })
+            .clicked()
+        {
+            choose_lens(s, if front { "wide" } else { "front" });
+        }
+        if ui.selectable_label(s.mirror, "Mirror").clicked() {
+            s.mirror = !s.mirror;
+        }
+        if ui.button("Rotate").clicked() {
+            s.rotate = (s.rotate + 90) % 360;
+        }
+        if info.has_torch && ui.selectable_label(s.torch > 0.0, "Light").clicked() {
+            s.torch = if s.torch > 0.0 { 0.0 } else { 1.0 };
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("{:.1}x", s.zoom)).color(style::DIM));
+            ui.spacing_mut().slider_width = 140.0;
+            let zoom = Slider::new(&mut s.zoom, 1.0..=info.max_zoom.max(1.0));
+            ui.add(zoom.logarithmic(true).show_value(false));
+            ui.label("Zoom");
+        });
+    });
 }
 
 fn shutter_text(us: f64) -> String {
     format!("1/{:.0} s", 1e6 / us.max(1.0))
 }
 
-fn camera_controls(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
-    section(ui, "Camera");
-    let front = s.lens == "front";
-    let other = if front { "back" } else { "front" };
-    if ui.button(format!("Switch to {other} camera")).clicked() {
-        s.lens = if front { "wide" } else { "front" }.into();
-        s.zoom = 1.0;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for lens in &info.lenses {
-            if ui.selectable_label(s.lens == lens.id, &lens.name).clicked() && s.lens != lens.id {
-                s.lens = lens.id.clone();
-                s.zoom = 1.0;
-            }
-        }
+fn camera_tab(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
+    style::card(ui, |ui| {
+        style::title(ui, "Lens");
+        let lenses: Vec<_> = info
+            .lenses
+            .iter()
+            .map(|l| (l.id.clone(), l.name.as_str()))
+            .collect();
+        let mut lens = s.lens.clone();
+        style::choice(ui, &mut lens, &lenses, |_| true);
+        choose_lens(s, &lens);
     });
-    ui.add(
-        Slider::new(&mut s.zoom, 1.0..=info.max_zoom.max(1.0))
-            .logarithmic(true)
-            .fixed_decimals(1)
-            .suffix("x")
-            .text("Zoom"),
-    );
 
-    video_controls(ui, s, info);
-
-    section(ui, "Focus");
-    if info.can_focus {
-        if ui.checkbox(&mut s.auto_focus, "Automatic").changed() && !s.auto_focus {
-            s.focus = info.focus;
+    style::card(ui, |ui| {
+        style::title(ui, "Video");
+        let before = s.mode();
+        if info.modes.is_empty() {
+            ui.label(RichText::new("Update the iPhone app to change these.").color(style::DIM));
         }
-        ui.add_enabled(
-            !s.auto_focus,
-            Slider::new(&mut s.focus, 0.0..=1.0)
-                .fixed_decimals(2)
-                .text("Near to far"),
-        );
-    } else {
-        ui.weak("This lens has fixed focus.");
-    }
-
-    section(ui, "Exposure");
-    if ui.checkbox(&mut s.auto_exposure, "Automatic").changed() && !s.auto_exposure {
-        s.iso = info.iso;
-        s.shutter_us = info.shutter_us;
-    }
-    if s.auto_exposure {
-        ui.add(
-            Slider::new(&mut s.exposure_bias, info.min_bias..=info.max_bias)
-                .fixed_decimals(1)
-                .text("Brightness"),
-        );
-        ui.weak(format!(
-            "Now: ISO {:.0}, {}",
-            info.iso,
-            shutter_text(info.shutter_us)
-        ));
-    } else {
-        ui.add(
-            Slider::new(&mut s.iso, info.min_iso..=info.max_iso)
-                .logarithmic(true)
-                .fixed_decimals(0)
-                .text("ISO"),
-        );
-        ui.add(
-            Slider::new(&mut s.shutter_us, info.min_shutter_us..=info.max_shutter_us)
-                .logarithmic(true)
-                .custom_formatter(|us, _| shutter_text(us))
-                .custom_parser(|text| {
-                    let n: f64 = text
-                        .trim()
-                        .trim_start_matches("1/")
-                        .trim_end_matches('s')
-                        .trim()
-                        .parse()
-                        .ok()?;
-                    (n > 0.0).then(|| 1e6 / n)
-                })
-                .text("Shutter"),
-        );
-    }
-
-    if info.can_set_white_balance {
-        section(ui, "White balance");
-        if ui
-            .checkbox(&mut s.auto_white_balance, "Automatic")
-            .changed()
-            && !s.auto_white_balance
-        {
-            s.temperature = info.temperature.clamp(2500.0, 9000.0);
-            s.tint = info.tint.clamp(-100.0, 100.0);
-        }
-        ui.add_enabled_ui(!s.auto_white_balance, |ui| {
-            ui.add(
-                Slider::new(&mut s.temperature, 2500.0..=9000.0)
-                    .step_by(50.0)
-                    .suffix(" K")
-                    .text("Warmth"),
-            );
-            ui.add(
-                Slider::new(&mut s.tint, -100.0..=100.0)
-                    .fixed_decimals(0)
-                    .text("Tint"),
-            );
+        style::name(ui, "Resolution");
+        let sizes =
+            ["720p", "1080p", "4k"].map(|r| (r.to_owned(), if r == "4k" { "4K" } else { r }));
+        style::choice(ui, &mut s.resolution, &sizes, |r| {
+            info.modes.iter().any(|m| m.resolution == *r)
         });
-    }
-
-    section(ui, "iPhone");
-    if info.has_torch {
-        ui.add(
-            Slider::new(&mut s.torch, 0.0..=1.0)
-                .custom_formatter(|v, _| match v {
-                    v if v <= 0.0 => "Off".into(),
-                    v => format!("{:.0}%", v * 100.0),
+        style::name(ui, "Frames per second");
+        let resolution = s.resolution.clone();
+        style::choice(
+            ui,
+            &mut s.fps,
+            &[(24, "24"), (30, "30"), (60, "60")],
+            |fps| {
+                info.modes.contains(&Mode {
+                    resolution: resolution.clone(),
+                    fps: *fps,
                 })
-                .text("Flashlight"),
+            },
         );
-    }
-    ui.checkbox(&mut s.dim_screen, "Black phone screen (saves battery)");
-}
-
-fn video_controls(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
-    section(ui, "Video");
-    if info.modes.is_empty() {
-        ui.weak("Update the iPhone app to change these.");
-    }
-    let before = s.mode();
-    ui.horizontal(|ui| {
-        ui.label("Resolution");
-        for (id, name) in [("720p", "720p"), ("1080p", "1080p"), ("4k", "4K")] {
-            let works = info.modes.iter().any(|m| m.resolution == id);
-            ui.add_enabled_ui(works, |ui| {
-                ui.selectable_value(&mut s.resolution, id.into(), name)
-            });
+        if s.mode() != before {
+            s.bitrate_mbps = s.mode().good_bitrate();
         }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Frame rate");
-        for fps in [24, 30, 60] {
-            let mode = Mode {
-                resolution: s.resolution.clone(),
-                fps,
-            };
-            ui.add_enabled_ui(info.modes.contains(&mode), |ui| {
-                ui.selectable_value(&mut s.fps, fps, format!("{fps}"))
-            });
-        }
-    });
-    if s.mode() != before {
-        s.bitrate_mbps = s.mode().good_bitrate();
-    }
-    ui.add(
-        Slider::new(&mut s.bitrate_mbps, 5.0..=120.0)
-            .step_by(1.0)
-            .suffix(" Mbit/s")
-            .text("Quality"),
-    );
-    if info.stabilizations.len() > 1 {
-        ui.horizontal(|ui| {
-            ui.label("Stabilization");
-            for (id, name) in [
+        style::slider(ui, "Quality", &mut s.bitrate_mbps, 5.0..=120.0, |v| {
+            format!("{v:.0} Mbit/s")
+        });
+        if info.stabilizations.len() > 1 {
+            style::name(ui, "Stabilization")
+                .on_hover_text("Cinematic is the smoothest, but adds delay");
+            let all = [
                 ("off", "Off"),
                 ("standard", "Standard"),
                 ("cinematic", "Cinematic"),
-            ] {
-                if info.stabilizations.iter().any(|s| s == id) {
-                    let choice = ui.selectable_value(&mut s.stabilization, id.into(), name);
-                    if id == "cinematic" {
-                        choice.on_hover_text("Smoothest, but adds delay");
-                    }
-                }
+            ];
+            let all = all.map(|(id, name)| (id.to_owned(), name));
+            style::choice(ui, &mut s.stabilization, &all, |id| {
+                info.stabilizations.contains(id)
+            });
+        }
+        if info.can_hdr {
+            style::switch(ui, "HDR", &mut s.hdr);
+        }
+    });
+
+    style::card(ui, |ui| {
+        style::title(ui, "Exposure");
+        if style::switch(ui, "Automatic", &mut s.auto_exposure) && !s.auto_exposure {
+            s.iso = info.iso;
+            s.shutter_us = info.shutter_us;
+        }
+        if s.auto_exposure {
+            style::slider(
+                ui,
+                "Brightness",
+                &mut s.exposure_bias,
+                info.min_bias..=info.max_bias,
+                |v| format!("{v:+.1}"),
+            );
+        } else {
+            style::log_slider(ui, "ISO", &mut s.iso, info.min_iso..=info.max_iso, |v| {
+                format!("{v:.0}")
+            });
+            let range = info.min_shutter_us..=info.max_shutter_us;
+            style::log_slider(ui, "Shutter", &mut s.shutter_us, range, shutter_text);
+        }
+    });
+
+    style::card(ui, |ui| {
+        style::title(ui, "Focus");
+        if !info.can_focus {
+            ui.label(RichText::new("This lens has fixed focus.").color(style::DIM));
+            return;
+        }
+        if style::switch(ui, "Automatic", &mut s.auto_focus) && !s.auto_focus {
+            s.focus = info.focus;
+        }
+        if !s.auto_focus {
+            style::slider(ui, "Near to far", &mut s.focus, 0.0..=1.0, |v| {
+                format!("{:.0}%", v * 100.0)
+            });
+        }
+    });
+
+    if info.can_set_white_balance {
+        style::card(ui, |ui| {
+            style::title(ui, "White balance");
+            if style::switch(ui, "Automatic", &mut s.auto_white_balance) && !s.auto_white_balance {
+                s.temperature = info.temperature.clamp(2500.0, 9000.0);
+                s.tint = info.tint.clamp(-100.0, 100.0);
+            }
+            if !s.auto_white_balance {
+                style::slider(ui, "Warmth", &mut s.temperature, 2500.0..=9000.0, |v| {
+                    format!("{v:.0} K")
+                });
+                style::slider(ui, "Tint", &mut s.tint, -100.0..=100.0, |v| {
+                    format!("{v:+.0}")
+                });
             }
         });
     }
-    if info.can_hdr {
-        ui.checkbox(&mut s.hdr, "HDR (more detail in bright and dark areas)");
-    }
+
+    style::card(ui, |ui| {
+        style::title(ui, "Phone");
+        if info.has_torch {
+            style::slider(ui, "Flashlight", &mut s.torch, 0.0..=1.0, |v| match v {
+                v if v <= 0.0 => "Off".into(),
+                v => format!("{:.0}%", v * 100.0),
+            });
+        }
+        style::switch(ui, "Black screen to save battery", &mut s.dim_screen);
+    });
 }
 
-fn picture_controls(ui: &mut egui::Ui, s: &mut Settings) {
-    section(ui, "Picture");
-    ui.horizontal(|ui| {
-        ui.label("Rotate");
-        for degrees in [0, 90, 180, 270] {
-            ui.selectable_value(&mut s.rotate, degrees, format!("{degrees}°"));
+fn picture_tab(ui: &mut egui::Ui, s: &mut Settings) {
+    style::card(ui, |ui| {
+        style::title(ui, "Position");
+        style::name(ui, "Rotate");
+        style::choice(
+            ui,
+            &mut s.rotate,
+            &[(0, "0°"), (90, "90°"), (180, "180°"), (270, "270°")],
+            |_| true,
+        );
+        style::switch(ui, "Mirror left and right", &mut s.mirror);
+        style::switch(ui, "Flip upside down", &mut s.flip_vertical);
+    });
+    style::card(ui, |ui| {
+        style::title(ui, "Colour");
+        let percent = |v: f64| format!("{:.0}%", v * 100.0);
+        style::slider(ui, "Brightness", &mut s.brightness, -0.5..=0.5, |v| {
+            format!("{:+.0}%", v * 100.0)
+        });
+        style::slider(ui, "Contrast", &mut s.contrast, 0.5..=1.5, percent);
+        style::slider(ui, "Saturation", &mut s.saturation, 0.0..=2.0, percent);
+        style::slider(ui, "Hue", &mut s.hue, -1.0..=1.0, |v| {
+            format!("{:+.0}°", v * 180.0)
+        });
+        ui.add_space(6.0);
+        if ui.button("Reset colour").clicked() {
+            let normal = Settings::default();
+            s.brightness = normal.brightness;
+            s.contrast = normal.contrast;
+            s.saturation = normal.saturation;
+            s.hue = normal.hue;
         }
     });
-    ui.horizontal(|ui| {
-        ui.label("Flip");
-        ui.checkbox(&mut s.mirror, "Left-right");
-        ui.checkbox(&mut s.flip_vertical, "Up-down");
-    });
-    section(ui, "Colour");
-    for (value, range, name) in [
-        (&mut s.brightness, -0.5..=0.5, "Brightness"),
-        (&mut s.contrast, 0.5..=1.5, "Contrast"),
-        (&mut s.saturation, 0.0..=2.0, "Saturation"),
-        (&mut s.hue, -1.0..=1.0, "Hue"),
-    ] {
-        ui.add(Slider::new(value, range).fixed_decimals(2).text(name));
-    }
-    if ui.button("Reset colour").clicked() {
-        let normal = Settings::default();
-        s.brightness = normal.brightness;
-        s.contrast = normal.contrast;
-        s.saturation = normal.saturation;
-        s.hue = normal.hue;
-    }
 }

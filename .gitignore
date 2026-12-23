@@ -4,3 +4,4 @@
 *.ipa
 *.xip
 /ios/.bsp
+/dist

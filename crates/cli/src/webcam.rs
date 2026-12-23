@@ -8,7 +8,7 @@ use gstreamer_app as gst_app;
 use pluglens_protocol::{FLAG_ACKS, FLAG_KEYFRAME, Kind, Packet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -202,20 +202,36 @@ fn placeholder(mode: &Mode) -> Result<gst::Buffer> {
     Ok(sample.buffer_owned().ok_or("empty placeholder")?)
 }
 
+/// Best first: NVIDIA, then AMD and Intel, then any processor.
+const DECODERS: [&str; 4] = [
+    "nvh265dec max-display-delay=0",
+    "vah265dec",
+    "vaapih265dec",
+    // Decoding several frames at once would add delay.
+    "avdec_h265 thread-type=slice",
+];
+/// How many of the installed decoders turned out not to work on this PC.
+static FAILED_DECODERS: AtomicUsize = AtomicUsize::new(0);
+
+fn decoders() -> impl Iterator<Item = &'static str> {
+    DECODERS.into_iter().filter(|text| {
+        let name = text.split(' ').next().unwrap_or(text);
+        gst::ElementFactory::find(name).is_some()
+    })
+}
+
 fn decoder(webcam: &Webcam, mode: &Mode, shared: &Arc<Shared>) -> Result<Decoder> {
     let caps = raw_caps(mode);
-    let decode = if gst::ElementFactory::find("nvh265dec").is_some() {
-        "nvh265dec max-display-delay=0"
-    } else {
-        "avdec_h265"
-    };
+    let decode = decoders()
+        .nth(FAILED_DECODERS.load(Ordering::Relaxed))
+        .ok_or("no video decoder works on this PC. Run scripts/setup-system.sh to install one.")?;
     let mut output = "appsink name=sink sync=false max-buffers=1 drop=true".to_owned();
     let has_window = shared.on_change.get().is_some();
     if has_window {
         let [w, h] = PREVIEW_SIZE;
         output = format!(
             "tee name=t t. ! queue max-size-buffers=1 ! {output} \
-             t. ! queue leaky=downstream max-size-buffers=1 ! videoconvertscale \
+             t. ! queue leaky=downstream max-size-buffers=1 ! videoscale ! videoconvert \
              ! video/x-raw,format=RGBA,width={w},height={h} \
              ! appsink name=preview sync=false max-buffers=1 drop=true"
         );
@@ -225,7 +241,7 @@ fn decoder(webcam: &Webcam, mode: &Mode, shared: &Arc<Shared>) -> Result<Decoder
         "appsrc name=src is-live=true format=time do-timestamp=true block=true \
            max-buffers=4 caps={HEVC_CAPS} \
          ! h265parse ! {decode} ! videoconvert ! videoflip name=flip \
-         ! videobalance name=colour ! videoconvertscale add-borders=true ! {caps} ! {output}"
+         ! videobalance name=colour ! videoscale add-borders=true ! videoconvert ! {caps} ! {output}"
     ))?;
     let src = element(&p, "src");
     let sink: gst_app::AppSink = element(&p, "sink");
@@ -364,7 +380,11 @@ fn stream(
     let (mut since, mut frames, mut bytes) = (Instant::now(), 0u32, 0usize);
     loop {
         let p = Packet::read_from(&mut reader)?;
-        check(&decoder.running.0)?;
+        if let Err(e) = check(&decoder.running.0) {
+            // The next connection tries the next one.
+            FAILED_DECODERS.fetch_add(1, Ordering::Relaxed);
+            return Err(e);
+        }
         check(output)?;
         if shared.lock().quit {
             return Err("closing".into());

@@ -34,18 +34,8 @@ install -Dm755 target/release/pluglens "$program"
 install -Dm644 assets/pluglens.svg "$icon"
 install -Dm644 assets/pluglens-256.png "$icon_png"
 mkdir -p "$(dirname "$entry")"
-cat > "$entry" <<EOF
-[Desktop Entry]
-Type=Application
-Name=PlugLens
-Comment=Use the iPhone as a webcam, with preview and camera controls
-Exec="$program"
-Icon=pluglens
-Terminal=false
-Categories=AudioVideo;Video;
-Keywords=webcam;camera;iphone;
-StartupWMClass=pluglens
-EOF
+# The full path works even if ~/.local/bin is not in PATH.
+sed "s|^Exec=.*|Exec=\"$program\"|" packaging/pluglens.desktop > "$entry"
 refresh_menu
 
 echo "Done. Open \"PlugLens\" from the app menu."

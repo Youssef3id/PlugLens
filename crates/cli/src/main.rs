@@ -1,5 +1,6 @@
 mod gui;
 mod settings;
+mod style;
 mod webcam;
 mod wifi;
 
@@ -56,7 +57,11 @@ fn main() {
             wifi.enable(settings::Store::load().wifi);
             webcam::run(|| any_link(&wifi), &saved_settings())
         }),
-        ["start", "--tcp", addr] => webcam::run(|| tcp_link(addr), &saved_settings()),
+        ["start", "--tcp", addr, ref rest @ ..] if matches!(rest, [] | ["--no-webcam"]) => {
+            let shared = saved_settings();
+            shared.lock().no_webcam = !rest.is_empty();
+            webcam::run(|| tcp_link(addr), &shared)
+        }
         ["devices"] => list(),
         ["probe"] => connect_usb().and_then(probe),
         ["probe", "--tcp", addr] => connect_tcp(addr).and_then(probe),
