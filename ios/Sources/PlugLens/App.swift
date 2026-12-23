@@ -16,36 +16,38 @@ struct PlugLensApp: App {
                     .opacity(server.device == nil ? 0 : 1)
                 if server.device == nil {
                     VStack(spacing: 12) {
-                        Image(systemName: "web.camera").font(.system(size: 56))
+                        Image(systemName: "web.camera").font(.system(size: 56)).foregroundStyle(Brand.coral)
                         Text("PlugLens").font(.title.bold())
                         Text(server.status).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button { scanning = true } label: {
                             Label(server.pairing == nil ? "Connect by Wi-Fi: scan QR code" : "Scan a new QR code",
                                   systemImage: "qrcode.viewfinder")
+                                .foregroundStyle(Brand.ink)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Brand.coral)
                         .padding(.top, 16)
                         if server.pairing == nil {
                             Text("Or plug in the USB cable").font(.footnote).foregroundStyle(.secondary)
                         } else {
-                            Button("Use only the cable") { server.pair(with: nil) }.font(.footnote)
+                            Button("Use only the cable") { server.pair(with: nil) }.font(.footnote).tint(Brand.text)
                         }
                     }
+                    .foregroundStyle(Brand.text)
                     .padding()
                 } else {
                     Label("Live on your computer", systemImage: "circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Brand.ink)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(.black.opacity(0.6), in: Capsule())
+                        .background(Brand.coral, in: Capsule())
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 8)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
-            .preferredColorScheme(.dark)
+            .background((server.device == nil ? Brand.back : .black).ignoresSafeArea())
             .fullScreenCover(isPresented: $scanning) {
                 ScannerView { server.pair(with: $0) }
             }

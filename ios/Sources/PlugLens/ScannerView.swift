@@ -25,7 +25,9 @@ struct ScannerView: View {
                     .padding()
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.borderedProminent)
+                Button { dismiss() } label: { Text("Cancel").foregroundStyle(Brand.ink) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Brand.coral)
             }
             .padding()
         }

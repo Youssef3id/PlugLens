@@ -183,6 +183,8 @@ pub struct Store {
     pub presets: BTreeMap<String, Settings>,
     /// Whether phones may connect over Wi-Fi.
     pub wifi: bool,
+    /// Dark or light window; `None` follows the system.
+    pub dark: Option<bool>,
 }
 
 impl Store {

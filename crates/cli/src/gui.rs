@@ -1,7 +1,7 @@
 //! The window: live preview with quick controls, and all settings on the right.
 
 use crate::settings::{Info, Mode, Settings, Store};
-use crate::style;
+use crate::style::{self, Mark};
 use crate::webcam::{self, Link, PREVIEW_SIZE, Shared};
 use crate::wifi::{self, Wifi};
 use crate::{Result, explain};
@@ -35,6 +35,7 @@ pub fn run(
         options,
         Box::new(move |cc| {
             style::apply(&cc.egui_ctx);
+            style::set_dark(&cc.egui_ctx, store.dark);
             let ctx = cc.egui_ctx.clone();
             let _ = shared
                 .on_change
@@ -130,17 +131,17 @@ impl eframe::App for Window {
             info,
         };
         egui::Panel::top("header")
-            .frame(style::bar())
+            .frame(style::bar(ui))
             .show(ui, |ui| self.header(ui, &live));
         if self.show_controls {
             egui::Panel::right("controls")
-                .frame(style::side())
+                .frame(style::side(ui))
                 .resizable(false)
                 .exact_size(340.0)
                 .show(ui, |ui| self.controls(ui, live.info.as_ref()));
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(style::BACK).inner_margin(16))
+            .frame(style::stage(ui))
             .show(ui, |ui| self.stage(ui, &live));
 
         self.wifi_window(ui.ctx(), streaming);
@@ -234,10 +235,10 @@ impl Window {
                     ui.add(egui::Image::new(&code).fit_to_exact_size(egui::vec2(300.0, 300.0)));
                 });
                 if streaming {
-                    ui.colored_label(style::GOOD, "Connected");
+                    style::pill(ui, "Connected", Mark::Live);
                 }
                 if let Some(problem) = wifi.problem() {
-                    ui.colored_label(style::BAD, problem);
+                    style::problem(ui, &problem);
                 }
                 ui.weak("Do not share this code: it lets a phone connect to this PC.");
                 if firewall_is_on() {
@@ -252,7 +253,7 @@ impl Window {
                     });
                 }
                 ui.separator();
-                ui.checkbox(&mut self.store.wifi, "Allow Wi-Fi connections");
+                style::switch(ui, "Allow Wi-Fi connections", &mut self.store.wifi);
                 renew = ui
                     .button("Make a new code")
                     .on_hover_text("Phones that scanned the old code must scan again")
@@ -272,11 +273,11 @@ impl Window {
         ui.horizontal(|ui| {
             ui.label(RichText::new("PlugLens").size(18.0).strong());
             ui.add_space(8.0);
-            let (text, colour) = match live.on {
-                true => ("Live", style::GOOD),
-                false => ("Waiting for the phone", style::WARN),
+            let (text, mark) = match live.on {
+                true => ("Live", Mark::Live),
+                false => ("Waiting for the phone", Mark::Quiet),
             };
-            style::pill(ui, text, colour);
+            style::pill(ui, text, mark);
             if live.on {
                 let size = live.info.as_ref().and_then(|i| i.mode.as_ref());
                 let size = size.map_or(String::new(), |m| match m.resolution.as_str() {
@@ -288,7 +289,7 @@ impl Window {
                         "{size}{:.0} fps   {:.0} Mbit/s",
                         live.fps, live.mbit
                     ))
-                    .color(style::DIM),
+                    .color(style::dim(ui)),
                 );
                 warnings(ui, live.info.as_ref());
             }
@@ -301,13 +302,19 @@ impl Window {
                 if ui.button(text).clicked() {
                     self.show_controls = !self.show_controls;
                 }
+                let dark = ui.visuals().dark_mode;
+                let text = if dark { "Light mode" } else { "Dark mode" };
+                if ui.button(text).clicked() {
+                    self.store.dark = Some(!dark);
+                    style::set_dark(ui.ctx(), self.store.dark);
+                }
                 if self.wifi.is_some() && ui.button("Wi-Fi").clicked() {
                     self.open_wifi(ui.ctx());
                 }
             });
         });
         if let Some(problem) = &self.problem {
-            ui.colored_label(style::BAD, problem);
+            style::problem(ui, problem);
         }
     }
 
@@ -348,7 +355,7 @@ impl Window {
             ui.label(RichText::new("Connect your iPhone").size(26.0).strong());
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Open PlugLens on the phone, then choose one:").color(style::DIM),
+                RichText::new("Open PlugLens on the phone, then choose one:").color(style::dim(ui)),
             );
             ui.add_space(18.0);
             ui.allocate_ui(egui::vec2(400.0, 0.0), |ui| {
@@ -358,7 +365,7 @@ impl Window {
                         RichText::new(
                             "Best quality, up to 4K 60. Plug it in and unlock the phone.",
                         )
-                        .color(style::DIM),
+                        .color(style::dim(ui)),
                     );
                 });
                 if self.wifi.is_some() {
@@ -366,7 +373,7 @@ impl Window {
                         ui.label(RichText::new("Wi-Fi").strong());
                         ui.label(
                             RichText::new("No cable. Scan a code once and it connects by itself.")
-                                .color(style::DIM),
+                                .color(style::dim(ui)),
                         );
                         ui.add_space(8.0);
                         if style::main_button(ui, "Show QR code").clicked() {
@@ -376,7 +383,7 @@ impl Window {
                 }
             });
             ui.add_space(12.0);
-            ui.label(RichText::new(&live.status).small().color(style::DIM));
+            ui.label(RichText::new(&live.status).small().color(style::dim(ui)));
         });
     }
 
@@ -399,7 +406,7 @@ impl Window {
                     (Tab::Camera, None) => {
                         ui.label(
                             RichText::new("These controls appear when the iPhone is connected.")
-                                .color(style::DIM),
+                                .color(style::dim(ui)),
                         );
                     }
                     (Tab::Picture, _) => picture_tab(ui, s),
@@ -487,13 +494,13 @@ fn warnings(ui: &mut egui::Ui, info: Option<&Info>) {
         info.bitrate_mbps > 0.0 && info.bitrate_mbps < mode.good_bitrate() * 0.3
     });
     if slow {
-        style::pill(ui, "Slow connection", style::WARN)
+        style::pill(ui, "Slow connection", Mark::Alert)
             .on_hover_text("Choose a lower resolution or 30 fps, or use the cable");
     }
     match info.heat {
         0 => {}
-        1 => _ = style::pill(ui, "Phone is warm", style::WARN),
-        _ => _ = style::pill(ui, "Phone is hot", style::BAD).on_hover_text("Let it cool down"),
+        1 => _ = style::pill(ui, "Phone is warm", Mark::Alert),
+        _ => _ = style::pill(ui, "Phone is hot", Mark::Alert).on_hover_text("Let it cool down"),
     }
 }
 
@@ -524,7 +531,7 @@ fn quick_bar(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
             s.torch = if s.torch > 0.0 { 0.0 } else { 1.0 };
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:.1}x", s.zoom)).color(style::DIM));
+            ui.label(RichText::new(format!("{:.1}x", s.zoom)).color(style::dim(ui)));
             ui.spacing_mut().slider_width = 140.0;
             let zoom = Slider::new(&mut s.zoom, 1.0..=info.max_zoom.max(1.0));
             ui.add(zoom.logarithmic(true).show_value(false));
@@ -554,7 +561,7 @@ fn camera_tab(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
         style::title(ui, "Video");
         let before = s.mode();
         if info.modes.is_empty() {
-            ui.label(RichText::new("Update the iPhone app to change these.").color(style::DIM));
+            ui.label(RichText::new("Update the iPhone app to change these.").color(style::dim(ui)));
         }
         style::name(ui, "Resolution");
         let sizes =
@@ -625,7 +632,7 @@ fn camera_tab(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
     style::card(ui, |ui| {
         style::title(ui, "Focus");
         if !info.can_focus {
-            ui.label(RichText::new("This lens has fixed focus.").color(style::DIM));
+            ui.label(RichText::new("This lens has fixed focus.").color(style::dim(ui)));
             return;
         }
         if style::switch(ui, "Automatic", &mut s.auto_focus) && !s.auto_focus {

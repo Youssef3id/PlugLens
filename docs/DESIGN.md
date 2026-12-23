@@ -111,3 +111,9 @@ All MIT licensed. If we copy code rather than ideas, we keep their notices.
 3. Linux is the only PC target (assumed; not yet confirmed).
 4. The USB client is our own small `crates/usb`, not the `idevice` crate, because only
    two `usbmuxd` messages are needed.
+
+## Colours
+
+Three colours, in both apps and the icon: ink `#14171F`, paper `#F7F4EE` and coral `#F4512C`.
+Greys are mixes of ink and paper. Dark mode is ink with paper text, light mode the reverse.
+Coral is only for what is live, chosen or needs attention, always with ink text on it.
