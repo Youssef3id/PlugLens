@@ -5,8 +5,12 @@ import UIKit
 struct PlugLensApp: App {
     @StateObject private var server = LinkServer()
     @State private var scanning = false
+    @State private var recording = false
     @State private var savedBrightness: CGFloat?
     @Environment(\.scenePhase) private var scenePhase
+
+    /// "web.camera" is missing on the oldest systems.
+    private static let symbol = UIImage(systemName: "web.camera") == nil ? "camera" : "web.camera"
 
     var body: some Scene {
         WindowGroup {
@@ -16,7 +20,7 @@ struct PlugLensApp: App {
                     .opacity(server.device == nil ? 0 : 1)
                 if server.device == nil {
                     VStack(spacing: 12) {
-                        Image(systemName: "web.camera").font(.system(size: 56)).foregroundStyle(Brand.coral)
+                        Image(systemName: Self.symbol).font(.system(size: 56)).foregroundStyle(Brand.coral)
                         Text("PlugLens").font(.title.bold())
                         Text(server.status).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button { scanning = true } label: {
@@ -32,6 +36,19 @@ struct PlugLensApp: App {
                         } else {
                             Button("Use only the cable") { server.pair(with: nil) }.font(.footnote).tint(Brand.text)
                         }
+                        Button {
+                            // Only one of them can have the camera.
+                            server.stop()
+                            recording = true
+                        } label: { Label("Record a video on this iPhone", systemImage: "video") }
+                            .tint(Brand.text)
+                            .padding(.top, 16)
+                        HStack(spacing: 24) {
+                            Link("Help", destination: Brand.site)
+                            Link("Privacy", destination: Brand.site.appendingPathComponent("privacy.html"))
+                        }
+                        .font(.footnote)
+                        .tint(Brand.text)
                     }
                     .foregroundStyle(Brand.text)
                     .padding()
@@ -51,18 +68,28 @@ struct PlugLensApp: App {
             .fullScreenCover(isPresented: $scanning) {
                 ScannerView { server.pair(with: $0) }
             }
+            .fullScreenCover(isPresented: $recording) {
+                RecorderView {
+                    recording = false
+                    if scenePhase == .active { server.start() }
+                }
+            }
             .overlay { if server.dimmed { Color.black.ignoresSafeArea() } }
             .statusBarHidden(server.dimmed)
+            // `onChange` does not report the first phase.
+            .onAppear { if scenePhase == .active { entered(.active) } }
         }
-        .onChange(of: server.dimmed) { _, dimmed in setBrightness(dimmed && scenePhase == .active) }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            // iOS keeps our brightness after the app closes, so give it back first.
-            if phase != .active { setBrightness(false) }
-            if phase == .background { server.stop() }
-            guard phase == .active else { return }
-            UIApplication.shared.isIdleTimerDisabled = true
-            server.start()
-        }
+        .onChange(of: server.dimmed) { dimmed in setBrightness(dimmed && scenePhase == .active) }
+        .onChange(of: scenePhase) { phase in entered(phase) }
+    }
+
+    private func entered(_ phase: ScenePhase) {
+        // iOS keeps our brightness after the app closes, so give it back first.
+        if phase != .active { setBrightness(false) }
+        if phase == .background { server.stop() }
+        guard phase == .active else { return }
+        UIApplication.shared.isIdleTimerDisabled = true
+        if !recording { server.start() }
     }
 
     private func setBrightness(_ dimmed: Bool) {

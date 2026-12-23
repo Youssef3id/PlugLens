@@ -21,6 +21,10 @@ Then open **PlugLens** from the app menu. In your video app, choose **PlugLens C
 
 ## Install on the iPhone
 
+PlugLens needs iOS 15 or newer, so it is made for the iPhone 6s and every later model. The
+lenses, resolutions and controls on offer depend on the phone. Only the 12 Pro Max has been
+tested so far.
+
 The app is not in the App Store yet. It can be built and installed from Linux with
 [xtool](https://github.com/xtool-org/xtool) and an Apple ID:
 
@@ -43,11 +47,14 @@ run the command again to renew it.
 | `crates/cli` | The PC app (Rust, GStreamer, egui) |
 | `crates/protocol`, `crates/usb` | Packet format and USB connection |
 | `ios` | The iPhone app (Swift) |
+| `site` | Help and privacy policy pages |
+| `docs/store/README.md` | App Store texts and steps |
 | `docs/DESIGN.md` | How it works and why |
 | `TASKS.md` | What is done and what is next |
 
 ```
 cargo test --workspace
 pluglens fake-phone 127.0.0.1:7801        # a simulated phone
+pluglens fake-phone 127.0.0.1:7801 --h264 # the same, as an old iPhone without HEVC
 pluglens --tcp 127.0.0.1:7801 --no-webcam # the app, without touching the webcam
 ```

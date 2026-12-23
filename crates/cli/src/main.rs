@@ -27,7 +27,8 @@ const USAGE: &str = "usage:
   pluglens devices            list iPhones connected by USB
   pluglens probe              test the link to the app on the iPhone
   pluglens probe --tcp ADDR   same test over TCP (for fake-phone)
-  pluglens fake-phone ADDR    act as the phone, for testing without one";
+  pluglens fake-phone ADDR    act as the phone, for testing without one
+  pluglens fake-phone ADDR --h264   same, as an old iPhone without HEVC";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,7 +66,8 @@ fn main() {
         ["devices"] => list(),
         ["probe"] => connect_usb().and_then(probe),
         ["probe", "--tcp", addr] => connect_tcp(addr).and_then(probe),
-        ["fake-phone", addr] => webcam::fake_phone(addr),
+        ["fake-phone", addr] => webcam::fake_phone(addr, webcam::Codec::Hevc),
+        ["fake-phone", addr, "--h264"] => webcam::fake_phone(addr, webcam::Codec::H264),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

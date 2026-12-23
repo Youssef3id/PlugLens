@@ -5,3 +5,6 @@
 *.xip
 /ios/.bsp
 /dist
+/ios/PlugLens.xcodeproj
+/ios/build
+/docs/store/screenshots

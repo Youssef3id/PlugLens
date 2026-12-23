@@ -1,11 +1,11 @@
-//! Receives HEVC from the phone, decodes it and feeds the virtual webcam.
+//! Receives HEVC or H.264 from the phone, decodes it and feeds the virtual webcam.
 
 use crate::settings::{Info, Lens, Mode, Settings};
 use crate::{Result, explain};
 use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
-use pluglens_protocol::{FLAG_ACKS, FLAG_KEYFRAME, Kind, Packet};
+use pluglens_protocol::{FLAG_ACKS, FLAG_H264, FLAG_KEYFRAME, Kind, Packet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const DEVICE: &str = "/dev/video10";
-const HEVC_CAPS: &str = "video/x-h265,stream-format=byte-stream,alignment=au";
 const RETRY: Duration = Duration::from_millis(500);
 
 pub const PREVIEW_SIZE: [usize; 2] = [960, 540];
@@ -202,28 +201,73 @@ fn placeholder(mode: &Mode) -> Result<gst::Buffer> {
     Ok(sample.buffer_owned().ok_or("empty placeholder")?)
 }
 
-/// Best first: NVIDIA, then AMD and Intel, then any processor.
-const DECODERS: [&str; 4] = [
-    "nvh265dec max-display-delay=0",
-    "vah265dec",
-    "vaapih265dec",
-    // Decoding several frames at once would add delay.
-    "avdec_h265 thread-type=slice",
-];
-/// How many of the installed decoders turned out not to work on this PC.
-static FAILED_DECODERS: AtomicUsize = AtomicUsize::new(0);
-
-fn decoders() -> impl Iterator<Item = &'static str> {
-    DECODERS.into_iter().filter(|text| {
-        let name = text.split(' ').next().unwrap_or(text);
-        gst::ElementFactory::find(name).is_some()
-    })
+/// How the phone compresses the video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Hevc,
+    /// Only the oldest iPhones, which have no HEVC encoder.
+    H264,
 }
 
-fn decoder(webcam: &Webcam, mode: &Mode, shared: &Arc<Shared>) -> Result<Decoder> {
+/// How many of the installed decoders turned out not to work on this PC.
+static FAILED_HEVC: AtomicUsize = AtomicUsize::new(0);
+static FAILED_H264: AtomicUsize = AtomicUsize::new(0);
+
+impl Codec {
+    fn of(hello: &Packet) -> Self {
+        if hello.flags & FLAG_H264 == 0 {
+            Self::Hevc
+        } else {
+            Self::H264
+        }
+    }
+
+    /// The name GStreamer uses in its elements.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hevc => "h265",
+            Self::H264 => "h264",
+        }
+    }
+
+    fn caps(self) -> String {
+        format!(
+            "video/x-{},stream-format=byte-stream,alignment=au",
+            self.name()
+        )
+    }
+
+    /// The installed ones, best first: NVIDIA, then AMD and Intel, then any processor.
+    fn decoders(self) -> impl Iterator<Item = String> {
+        let codec = self.name();
+        [
+            format!("nv{codec}dec max-display-delay=0"),
+            format!("va{codec}dec"),
+            format!("vaapi{codec}dec"),
+            // Decoding several frames at once would add delay.
+            format!("avdec_{codec} thread-type=slice"),
+        ]
+        .into_iter()
+        .filter(|text| {
+            let name = text.split(' ').next().unwrap_or(text);
+            gst::ElementFactory::find(name).is_some()
+        })
+    }
+
+    fn failed(self) -> &'static AtomicUsize {
+        match self {
+            Self::Hevc => &FAILED_HEVC,
+            Self::H264 => &FAILED_H264,
+        }
+    }
+}
+
+fn decoder(webcam: &Webcam, mode: &Mode, codec: Codec, shared: &Arc<Shared>) -> Result<Decoder> {
     let caps = raw_caps(mode);
-    let decode = decoders()
-        .nth(FAILED_DECODERS.load(Ordering::Relaxed))
+    let (video_caps, parse) = (codec.caps(), format!("{}parse", codec.name()));
+    let decode = codec
+        .decoders()
+        .nth(codec.failed().load(Ordering::Relaxed))
         .ok_or("no video decoder works on this PC. Run scripts/setup-system.sh to install one.")?;
     let mut output = "appsink name=sink sync=false max-buffers=1 drop=true".to_owned();
     let has_window = shared.on_change.get().is_some();
@@ -239,8 +283,8 @@ fn decoder(webcam: &Webcam, mode: &Mode, shared: &Arc<Shared>) -> Result<Decoder
     // `block` makes a slow decoder push back on the phone, which then drops frames itself.
     let p = pipeline(&format!(
         "appsrc name=src is-live=true format=time do-timestamp=true block=true \
-           max-buffers=4 caps={HEVC_CAPS} \
-         ! h265parse ! {decode} ! videoconvert ! videoflip name=flip \
+           max-buffers=4 caps={video_caps} \
+         ! {parse} ! {decode} ! videoconvert ! videoflip name=flip \
          ! videobalance name=colour ! videoscale add-borders=true ! videoconvert ! {caps} ! {output}"
     ))?;
     let src = element(&p, "src");
@@ -326,7 +370,8 @@ fn stream(
     if hello.kind != Kind::Hello {
         return Err("the app did not say hello".into());
     }
-    let decoder = decoder(webcam, mode, shared)?;
+    let codec = Codec::of(&hello);
+    let decoder = decoder(webcam, mode, codec, shared)?;
     let flip: gst::Element = element(&decoder.running.0, "flip");
     let colour: gst::Element = element(&decoder.running.0, "colour");
     let adjust = move |s: &Settings| {
@@ -382,7 +427,7 @@ fn stream(
         let p = Packet::read_from(&mut reader)?;
         if let Err(e) = check(&decoder.running.0) {
             // The next connection tries the next one.
-            FAILED_DECODERS.fetch_add(1, Ordering::Relaxed);
+            codec.failed().fetch_add(1, Ordering::Relaxed);
             return Err(e);
         }
         check(output)?;
@@ -523,22 +568,25 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
 }
 
 /// Acts as the phone: echoes pings, and sends a test video after `Start`.
-pub fn fake_phone(addr: &str) -> Result<()> {
+pub fn fake_phone(addr: &str, codec: Codec) -> Result<()> {
     gst::init()?;
     let listener = TcpListener::bind(addr)?;
     println!("fake phone on {}", listener.local_addr()?);
     for stream in listener.incoming() {
-        if let Err(e) = fake_session(stream?) {
+        if let Err(e) = fake_session(stream?, codec) {
             println!("disconnected: {}", explain(&*e));
         }
     }
     Ok(())
 }
 
-fn fake_session(mut s: TcpStream) -> Result<()> {
+fn fake_session(mut s: TcpStream, codec: Codec) -> Result<()> {
     s.set_nodelay(true)?;
     let mut hello = Packet::new(Kind::Hello, 0, b"fake phone".to_vec());
-    hello.flags = FLAG_ACKS;
+    hello.flags = match codec {
+        Codec::Hevc => FLAG_ACKS,
+        Codec::H264 => FLAG_ACKS | FLAG_H264,
+    };
     hello.write_to(&mut s)?;
     let settings = Arc::new(Mutex::new(Settings::default()));
     loop {
@@ -560,7 +608,7 @@ fn fake_session(mut s: TcpStream) -> Result<()> {
                         }
                     }
                 });
-                return fake_video(&mut s, &latest);
+                return fake_video(&mut s, &latest, codec);
             }
             _ => {}
         }
@@ -612,23 +660,25 @@ fn fake_info(s: &Settings) -> Info {
     }
 }
 
-fn fake_video(s: &mut TcpStream, settings: &Mutex<Settings>) -> Result<()> {
+fn fake_video(s: &mut TcpStream, settings: &Mutex<Settings>, codec: Codec) -> Result<()> {
     let (mode, bitrate) = {
         let s = settings.lock().unwrap();
         (s.mode(), s.bitrate_mbps * 1000.0)
     };
     let (caps, fps) = (raw_caps(&mode), mode.fps);
-    let encode = if gst::ElementFactory::find("nvh265enc").is_some() {
-        format!("videoconvert ! nvh265enc zerolatency=true bitrate={bitrate:.0} gop-size=60")
+    let (name, video_caps) = (codec.name(), codec.caps());
+    let encode = if gst::ElementFactory::find(&format!("nv{name}enc")).is_some() {
+        format!("videoconvert ! nv{name}enc zerolatency=true bitrate={bitrate:.0} gop-size=60")
     } else {
         format!(
-            "x265enc speed-preset=ultrafast tune=zerolatency bitrate={bitrate:.0} key-int-max=60"
+            "{} speed-preset=ultrafast tune=zerolatency bitrate={bitrate:.0} key-int-max=60",
+            name.replace('h', "x") + "enc"
         )
     };
     let p = pipeline(&format!(
         "videotestsrc is-live=true pattern=smpte ! {caps},framerate={fps}/1 \
          ! timeoverlay font-desc=\"Sans 40\" ! queue ! {encode} \
-         ! h265parse config-interval=-1 ! {HEVC_CAPS} ! appsink name=sink sync=false"
+         ! {name}parse config-interval=-1 ! {video_caps} ! appsink name=sink sync=false"
     ))?;
     let sink: gst_app::AppSink = element(&p, "sink");
     let running = Running::start(p)?;
@@ -688,13 +738,17 @@ mod tests {
 
     /// Starts a simulated phone and streams from it into nowhere.
     fn start(settings: Settings) -> Session {
+        start_with(settings, Codec::Hevc)
+    }
+
+    fn start_with(settings: Settings, codec: Codec) -> Session {
         static LOCK: Mutex<()> = Mutex::new(());
         let one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         gst::init().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let phone = std::thread::spawn(move || {
-            let _ = fake_session(listener.accept().unwrap().0);
+            let _ = fake_session(listener.accept().unwrap().0, codec);
         });
         let shared = Shared::new(settings);
         let _ = shared.on_change.set(Box::new(|| {}));
@@ -729,6 +783,15 @@ mod tests {
             });
             wait_for(&session, "preview", |s| s.preview.is_some());
         }
+    }
+
+    #[test]
+    fn an_old_phone_that_sends_h264_works_too() {
+        gst::init().unwrap();
+        assert!(Codec::H264.decoders().count() > 0, "no H.264 decoder");
+        let session = start_with(Settings::default(), Codec::H264);
+        wait_for(&session, "preview", |s| s.preview.is_some());
+        assert!(session.lock().streaming, "{}", session.lock().status);
     }
 
     #[test]

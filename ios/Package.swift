@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PlugLens",
-    platforms: [.iOS(.v17)],
+    platforms: [.iOS(.v15)],
     products: [.library(name: "PlugLens", targets: ["PlugLens"])],
     targets: [.target(name: "PlugLens")],
     swiftLanguageModes: [.v5]

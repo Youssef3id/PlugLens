@@ -70,6 +70,13 @@ Done when:
 - [ ] App icon on the iPhone (built; needs installing)
 - [ ] Dim-screen mode on the iPhone (written; test on the iPhone)
 
+## Older iPhones (iOS 15 and up: iPhone 6s and later)
+
+- [x] Build for iOS 15; H.264 for phones without an HEVC encoder; 720p front cameras
+- [ ] Test on a phone with iOS 15 or 16: picture, turning the phone, rotation lock
+- [ ] Test H.264 on an iPhone 6s or first SE, and measure the delay
+- [ ] Test again on the 12 Pro Max
+
 ## Milestone 5: microphone
 
 - [ ] iPhone microphone available as a mic on the PC
@@ -91,14 +98,20 @@ remove ads. No subscriptions, and never an ad while the camera runs.
 - [x] Choose a name without "iPhone" (Apple's trademark): PlugLens
 - [ ] Check PlugLens for existing trademarks before paying for anything
 - [ ] Decide: is the Linux app open or closed source?
-- [ ] Record video on the phone, so the app is useful without a PC (App Store review)
+- [ ] Record video on the phone, so the app is useful without a PC (written; test on the iPhone:
+      sound, both cameras, 4K, turning the phone, saving to Photos, then the webcam again)
+- [x] Privacy manifest, encryption answer, iPhone only, icon catalogue
+- [ ] App Store build on a rented Mac (written; run "App Store" in GitHub Actions without upload)
+- [x] Store texts and the steps to submit: `docs/store/README.md`
+- [ ] You: real screenshots for `scripts/store-screenshots.sh`, and a demo video for the reviewer
 - [ ] AUR and `.deb` packages, plus a one-command install script
-- [ ] Landing page: screenshots, demo video, install steps, help
-- [ ] Privacy policy, tracking permission and consent for users in Europe
-- [ ] You: join the Apple Developer Program (about $99 a year) and open an AdMob account
+- [ ] Publish `site/` (help and privacy policy) as the public repo `pluglens-site` with GitHub Pages.
+      The app links to it, so do this before submitting
+- [ ] Landing page: screenshots, demo video, PC install steps
+- [ ] Only with ads: tracking permission, consent for users in Europe, new privacy policy
+- [ ] You: join the Apple Developer Program (about $99 a year); an AdMob account only when adding ads
 - [ ] Ad on opening, limited to once every few hours; never when the PC is connected
 - [ ] $4.99 purchase that removes ads, with "Restore purchase"
-- [ ] App Store listing and a demo video for Apple's reviewers
 - [ ] Later: Windows version
 
 ## If something goes wrong

@@ -1,4 +1,6 @@
 version: 1
 bundleID: dev.pluglens.app
 infoPath: Info.plist
-iconPath: Resources/AppIcon.png
+iconPath: Assets.xcassets/AppIcon.appiconset/AppIcon.png
+resources:
+  - Resources/PrivacyInfo.xcprivacy

@@ -143,7 +143,8 @@ final class LinkServer: ObservableObject {
             switch state {
             case .ready:
                 self.show("Connected")
-                new.send(content: first + Packet(kind: .hello, flags: Packet.acksFlag, payload: self.hello).encoded(),
+                let flags = Packet.acksFlag | (Camera.usesHEVC ? 0 : Packet.h264Flag)
+                new.send(content: first + Packet(kind: .hello, flags: flags, payload: self.hello).encoded(),
                          completion: .contentProcessed { _ in })
                 self.readHeader(new)
             case .failed, .cancelled:
@@ -254,7 +255,7 @@ final class LinkServer: ObservableObject {
         DispatchQueue.main.async { self.status = text }
     }
 
-    private static func modelIdentifier() -> String {
+    static func modelIdentifier() -> String {
         var info = utsname()
         uname(&info)
         return withUnsafeBytes(of: &info.machine) { raw in

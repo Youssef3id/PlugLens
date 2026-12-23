@@ -1,7 +1,8 @@
 import AVFoundation
+import CoreMotion
 import VideoToolbox
 
-/// Captures one of the cameras and compresses it as HEVC.
+/// Captures one of the cameras and compresses it as HEVC, or as H.264 on phones without an HEVC encoder.
 final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     struct Frame {
         var data: Data
@@ -52,8 +53,12 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     /// Called with the camera in use, or nil when it stops. Set once, before `start`.
     var onDevice: ((AVCaptureDevice?) -> Void)?
     private let output = AVCaptureVideoDataOutput()
-    private var rotation: AVCaptureDevice.RotationCoordinator?
+    /// An `AVCaptureDevice.RotationCoordinator`, which needs iOS 17.
+    private var rotation: AnyObject?
     private var rotationObserver: NSKeyValueObservation?
+    /// Tells which way is down before iOS 17. Unlike the screen, it ignores the rotation lock.
+    private let motion = CMMotionManager()
+    private var side = AVCaptureVideoOrientation.landscapeRight
 
     private var device: AVCaptureDevice?
     private var lens = ""
@@ -78,7 +83,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                onError: @escaping (String) -> Void) {
         AVCaptureDevice.requestAccess(for: .video) { [self] allowed in
             guard allowed else {
-                return onError("Camera access is off. Turn it on in Settings > Apps > PlugLens.")
+                return onError("Camera access is off. Turn it on in Settings, under PlugLens.")
             }
             sessionQueue.async { [self] in
                 do {
@@ -96,6 +101,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                     applyControls()
                     onDevice?(device)
                     startInfoTimer()
+                    if #unavailable(iOS 17) { watchTilt() }
                 } catch {
                     onError("Camera problem: \(error.localizedDescription)")
                 }
@@ -107,6 +113,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         sessionQueue.async { [self] in
             infoTimer?.cancel()
             infoTimer = nil
+            motion.stopAccelerometerUpdates()
             onInfo = nil
             if session.isRunning { session.stopRunning() }
             onDevice?(nil)
@@ -189,9 +196,14 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         try selectLens()
         guard let device else { return false }
         let asked = Mode(resolution: settings.resolution, fps: settings.fps)
-        let wanted = modes.contains(asked) ? asked : .fallback
-        guard let format = Self.format(for: wanted, on: device) else { throw Failure("1080p is not available") }
-        guard wanted != mode || device.activeFormat != format else { return false }
+        // Some old front cameras only have 720p.
+        guard let wanted = [asked, .fallback, Mode(resolution: "720p", fps: 30)].first(where: modes.contains)
+        else { throw Failure("this lens has no usable video mode") }
+        guard let format = Self.format(for: wanted, on: device) else { return false }
+        let duration = CMTime(value: 1, timescale: Int32(wanted.fps))
+        // `Recorder` uses the same device and resets the frame rate.
+        guard wanted != mode || device.activeFormat != format || device.activeVideoMinFrameDuration != duration
+        else { return false }
 
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -200,7 +212,6 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         device.activeFormat = format
         // Plain Rec. 709 colour, which is what webcam apps expect.
         if format.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
-        let duration = CMTime(value: 1, timescale: Int32(wanted.fps))
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
         mode = wanted
@@ -247,6 +258,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         modes = Mode.all.filter { Self.format(for: $0, on: device) != nil }
         applied = nil
 
+        guard #available(iOS 17, *) else { return turn(to: side) }
         let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
         rotation = coordinator
         rotationObserver = coordinator.observe(
@@ -399,10 +411,31 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     /// The webcam is always landscape, so upright positions keep the last landscape one.
+    @available(iOS 17, *)
     private func rotate(to angle: CGFloat) {
         guard angle == 0 || angle == 180, let connection = output.connection(with: .video),
               connection.isVideoRotationAngleSupported(angle) else { return }
         connection.videoRotationAngle = angle
+    }
+
+    /// The same as `rotate`, before iOS 17.
+    private func turn(to new: AVCaptureVideoOrientation) {
+        side = new
+        guard let connection = output.connection(with: .video), connection.isVideoOrientationSupported,
+              connection.videoOrientation != new else { return }
+        connection.videoOrientation = new
+    }
+
+    private func watchTilt() {
+        guard motion.isAccelerometerAvailable, !motion.isAccelerometerActive else { return }
+        motion.accelerometerUpdateInterval = 0.3
+        let queue = OperationQueue()
+        queue.underlyingQueue = sessionQueue
+        motion.startAccelerometerUpdates(to: queue) { [weak self] data, _ in
+            // Between the two sides, such as upright or flat, keep the last one.
+            guard let self, let x = data?.acceleration.x, abs(x) > 0.6 else { return }
+            self.turn(to: x < 0 ? .landscapeRight : .landscapeLeft)
+        }
     }
 
     func captureOutput(_: AVCaptureOutput, didOutput sample: CMSampleBuffer, from _: AVCaptureConnection) {
@@ -421,8 +454,16 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     // MARK: Encoding
 
+    /// The iPhone 6s, 6s Plus and first SE (all "iPhone8,x") have no HEVC encoder.
+    static let usesHEVC: Bool = {
+        if LinkServer.modelIdentifier().hasPrefix("iPhone8,") { return false }
+        guard let test = try? makeEncoder(.fallback, bitrate: 10_000_000, hevc: true) else { return false }
+        defer { VTCompressionSessionInvalidate(test) }
+        return VTCompressionSessionPrepareToEncodeFrames(test) == noErr
+    }()
+
     private func replaceEncoder() throws {
-        let new = try Self.makeEncoder(mode, bitrate: bitrate)
+        let new = try Self.makeEncoder(mode, bitrate: bitrate, hevc: Self.usesHEVC)
         videoQueue.sync {
             closeEncoder()
             encoder = new
@@ -430,10 +471,11 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
-    private static func makeEncoder(_ mode: Mode, bitrate: Int) throws -> VTCompressionSession {
+    private static func makeEncoder(_ mode: Mode, bitrate: Int, hevc: Bool) throws -> VTCompressionSession {
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
-            allocator: nil, width: mode.size.width, height: mode.size.height, codecType: kCMVideoCodecType_HEVC,
+            allocator: nil, width: mode.size.width, height: mode.size.height,
+            codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
             encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &created)
         guard status == noErr, let encoder = created else { throw Failure("encoder error \(status)") }
@@ -441,7 +483,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             kVTCompressionPropertyKey_RealTime: true,
             // Reordering would make the PC wait for later frames.
             kVTCompressionPropertyKey_AllowFrameReordering: false,
-            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_HEVC_Main_AutoLevel,
+            kVTCompressionPropertyKey_ProfileLevel:
+                hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
             kVTCompressionPropertyKey_ExpectedFrameRate: mode.fps,
             // Nothing gets lost on the way, so these large frames are rarely needed.
             kVTCompressionPropertyKey_MaxKeyFrameInterval: mode.fps * 10,
@@ -468,17 +511,15 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
         var out = Data(capacity: units.count + 256)
         if isKeyframe {
+            let read = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC
+                ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex
+                : CMVideoFormatDescriptionGetH264ParameterSetAtIndex
             var count = 0
-            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-                format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
-                parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
+            _ = read(format, 0, nil, nil, &count, nil)
             for i in 0..<count {
                 var pointer: UnsafePointer<UInt8>?
                 var size = 0
-                let status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-                    format, parameterSetIndex: i, parameterSetPointerOut: &pointer, parameterSetSizeOut: &size,
-                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-                guard status == noErr, let pointer else { return nil }
+                guard read(format, i, &pointer, &size, nil, nil) == noErr, let pointer else { return nil }
                 out.append(contentsOf: startCode)
                 out.append(pointer, count: size)
             }

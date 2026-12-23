@@ -15,7 +15,7 @@ Camo Studio only ships for macOS and Windows, so this fills a real gap.
 | Reverse engineering | Do not decompile Camo. Build from public APIs and open-source references | Camo's EULA forbids it, and nothing we need is secret |
 | PC app | Rust | Good fit: long-running, low latency, no GC pauses |
 | iPhone app | Small Swift app | Camera and encoder are Apple frameworks; Rust there adds bridging, not speed |
-| Video | HEVC, hardware encoded on the phone, hardware decoded on the graphics card | See "What full quality means" |
+| Video | HEVC (H.264 from the iPhone 6s and first SE, which cannot encode HEVC), hardware encoded on the phone, hardware decoded on the graphics card | See "What full quality means" |
 | Transport | USB first, Wi-Fi later | Stable, private, no network setup |
 | PC media pipeline | GStreamer through `gstreamer-rs` | One library covers NVIDIA decode, V4L2 and PipeWire output |
 | Webcam output | `v4l2loopback` first, native PipeWire later | `/dev/video*` works in the most apps, including Discord |

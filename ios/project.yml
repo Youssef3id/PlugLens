@@ -1,0 +1,36 @@
+# Makes the Xcode project for the App Store build (`xcodegen generate`, on a Mac).
+# Everyday builds from Linux use Package.swift and xtool.yml instead.
+name: PlugLens
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  PlugLens:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/PlugLens
+      - Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pluglens.app
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 5
+        TARGETED_DEVICE_FAMILY: 1
+        # Info.plist holds our own keys; Xcode adds the standard ones.
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  PlugLens:
+    build:
+      targets:
+        PlugLens: all
+    archive:
+      config: Release

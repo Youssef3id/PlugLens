@@ -1,0 +1,54 @@
+# Builds the iPhone app on a rented Mac. Start it by hand in the Actions tab.
+# Without "upload" it only checks that the app builds, which needs no Apple account.
+# With "upload" it signs the app and sends it to App Store Connect; see docs/store/README.md.
+name: App Store
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Send the build to App Store Connect
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - name: Check that it builds
+        if: ${{ !inputs.upload }}
+        run: |
+          xcodebuild build -project PlugLens.xcodeproj -scheme PlugLens -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+          app=build/Build/Products/Release-iphoneos/PlugLens.app
+          plutil -p "$app/Info.plist"
+          test -f "$app/Assets.car"
+          test -f "$app/PrivacyInfo.xcprivacy"
+      - name: Sign and upload
+        if: ${{ inputs.upload }}
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/key.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$KEY" > "$key")
+          login=(-allowProvisioningUpdates -authenticationKeyPath "$key"
+                 -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
+          xcodebuild archive -project PlugLens.xcodeproj -scheme PlugLens \
+            -destination 'generic/platform=iOS' -archivePath build/PlugLens.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${login[@]}"
+          plutil -create xml1 build/export.plist
+          plutil -insert method -string app-store-connect build/export.plist
+          plutil -insert destination -string upload build/export.plist
+          plutil -insert teamID -string "$TEAM_ID" build/export.plist
+          xcodebuild -exportArchive -archivePath build/PlugLens.xcarchive -exportPath build/export \
+            -exportOptionsPlist build/export.plist "${login[@]}"

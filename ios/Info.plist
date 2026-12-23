@@ -5,9 +5,19 @@
   <key>CFBundleDisplayName</key>
   <string>PlugLens</string>
   <key>NSCameraUsageDescription</key>
-  <string>The camera is sent to your computer so it can be used as a webcam, and scans the code that pairs them.</string>
+  <string>The camera is sent to your computer so it can be used as a webcam. It also scans the code that pairs them, and records videos on this iPhone.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>PlugLens sends the camera to your computer over Wi-Fi after you scan its QR code.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>The microphone adds sound to the videos you record on this iPhone.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>The videos you record on this iPhone are saved to Photos.</string>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>UIDeviceFamily</key>
+  <array>
+    <integer>1</integer>
+  </array>
   <key>UISupportedInterfaceOrientations</key>
   <array>
     <string>UIInterfaceOrientationPortrait</string>

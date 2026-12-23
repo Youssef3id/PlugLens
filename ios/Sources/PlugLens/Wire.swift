@@ -7,6 +7,8 @@ struct Packet: Equatable {
     static let keyframeFlag: UInt16 = 1
     /// On `hello`: the phone wants an `ack` per frame. On `start`: the PC sends them.
     static let acksFlag: UInt16 = 1
+    /// On `hello`: the video is H.264, because this phone cannot compress HEVC.
+    static let h264Flag: UInt16 = 2
 
     struct Header: Equatable {
         var kind: Kind

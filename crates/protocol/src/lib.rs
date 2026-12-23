@@ -22,7 +22,7 @@ pub enum Kind {
     Pong = 3,
     /// The PC asks for video. The camera runs only until the connection closes.
     Start = 4,
-    /// One HEVC frame in Annex B form. Keyframes carry their VPS, SPS and PPS.
+    /// One HEVC or H.264 frame in Annex B form. Keyframes carry their parameter sets.
     Video = 5,
     /// UTF-8 text from the phone for the user, such as a missing camera permission.
     Notice = 6,
@@ -41,6 +41,9 @@ pub const FLAG_KEYFRAME: u16 = 1;
 
 /// Set on `Hello` by a phone that wants an `Ack` per frame, and on `Start` by a PC that sends them.
 pub const FLAG_ACKS: u16 = 1;
+
+/// Set on `Hello` by an old phone that sends H.264, because it cannot compress HEVC.
+pub const FLAG_H264: u16 = 2;
 
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
