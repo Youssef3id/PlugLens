@@ -1,0 +1,7 @@
+[package]
+name = "pluglens-usb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plist = "1"

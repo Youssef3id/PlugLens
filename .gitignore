@@ -1,0 +1,6 @@
+/target
+/ios/.build
+/ios/xtool
+*.ipa
+*.xip
+/ios/.bsp

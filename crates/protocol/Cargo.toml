@@ -1,0 +1,4 @@
+[package]
+name = "pluglens-protocol"
+version.workspace = true
+edition.workspace = true

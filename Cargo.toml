@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/protocol", "crates/usb", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+pluglens-protocol = { path = "crates/protocol" }
+pluglens-usb = { path = "crates/usb" }
+
+[profile.release]
+lto = "thin"
