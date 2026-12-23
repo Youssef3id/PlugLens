@@ -2,7 +2,7 @@
 
 use crate::settings::{Info, Mode, Settings, Store};
 use crate::style::{self, Mark};
-use crate::webcam::{self, Link, PREVIEW_SIZE, Shared};
+use crate::webcam::{self, Link, Shared};
 use crate::wifi::{self, Wifi};
 use crate::{Result, explain};
 use eframe::egui::{self, RichText, Slider};
@@ -64,6 +64,8 @@ pub fn run(
                 preset_name: String::new(),
                 picture: None,
                 unsaved_since: None,
+                mirror: false,
+                mirror_ratio: 0.0,
                 problem: None,
             };
             if show_code {
@@ -92,24 +94,40 @@ struct Window {
     preset_name: String,
     picture: Option<egui::TextureHandle>,
     unsaved_since: Option<Instant>,
+    /// The window with only the picture is open.
+    mirror: bool,
+    /// Width divided by height of the picture when that window got its size.
+    mirror_ratio: f32,
     problem: Option<String>,
 }
 
+/// OBS shows this name in its list of windows.
+const MIRROR_TITLE: &str = "PlugLens Mirror";
+const MIRROR_HINT: &str = "Only the phone's picture, without buttons. In OBS, choose the window \
+     \"PlugLens Mirror\". Do not minimize the main window meanwhile.";
+
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let (info, status, streaming, fps, mbit, preview) = {
+        let (info, status, streaming, screen, sound, sound_only, pixels, fps, mbit, preview) = {
             let mut s = self.shared.lock();
             (
                 s.info.clone(),
                 s.status.clone(),
                 s.streaming,
+                s.screen,
+                s.sound,
+                s.sound_only,
+                s.size,
                 s.fps,
                 s.mbit,
                 s.preview.take(),
             )
         };
-        if let Some(map) = preview.as_ref().and_then(|b| b.map_readable().ok()) {
-            let image = egui::ColorImage::from_rgba_unmultiplied(PREVIEW_SIZE, &map);
+        if let Some((map, size)) = preview
+            .as_ref()
+            .and_then(|(b, size)| Some((b.map_readable().ok()?, *size)))
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &map);
             match &mut self.picture {
                 Some(t) => t.set(image, egui::TextureOptions::LINEAR),
                 None => {
@@ -118,13 +136,17 @@ impl eframe::App for Window {
                 }
             }
         }
-        if !streaming {
+        if !streaming || sound_only {
             self.picture = None;
         }
 
         let before = self.store.clone();
         let live = Live {
             on: streaming,
+            screen,
+            sound,
+            sound_only,
+            pixels,
             status,
             fps,
             mbit,
@@ -138,13 +160,14 @@ impl eframe::App for Window {
                 .frame(style::side(ui))
                 .resizable(false)
                 .exact_size(340.0)
-                .show(ui, |ui| self.controls(ui, live.info.as_ref()));
+                .show(ui, |ui| self.controls(ui, &live));
         }
         egui::CentralPanel::default()
             .frame(style::stage(ui))
             .show(ui, |ui| self.stage(ui, &live));
 
         self.wifi_window(ui.ctx(), streaming);
+        self.mirror_window(ui.ctx());
 
         if self.store != before {
             if let Some(wifi) = &self.wifi {
@@ -229,7 +252,7 @@ impl Window {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label("1. Connect the iPhone and this PC to the same network.");
-                ui.label("2. Open PlugLens on the iPhone and tap Scan QR code.");
+                ui.label("2. Open PlugLens on the iPhone and tap Scan the QR code.");
                 ui.label("3. Point it at this code:");
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new(&code).fit_to_exact_size(egui::vec2(300.0, 300.0)));
@@ -269,18 +292,77 @@ impl Window {
         }
     }
 
+    fn toggle_mirror(&mut self) {
+        self.mirror = !self.mirror;
+        self.mirror_ratio = 0.0;
+    }
+
+    /// Only the picture, so that OBS and other recorders can take it without our buttons.
+    fn mirror_window(&mut self, ctx: &egui::Context) {
+        if !self.mirror {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("mirror");
+        let ratio = self.picture.as_ref().map(|p| p.aspect_ratio());
+        // As large as the picture, but it must fit on this display.
+        let fit = |ratio: f32| {
+            let picture = self.picture.as_ref().map_or(egui::Vec2::ZERO, |p| {
+                p.resolution_vec2() / ctx.pixels_per_point()
+            });
+            let room = ctx.input(|i| i.viewport().monitor_size);
+            let room = room.unwrap_or(egui::vec2(1600.0, 900.0)) * 0.9;
+            let height = picture.y.min(room.y).min(room.x / ratio);
+            egui::vec2(height * ratio, height)
+        };
+        let mut builder = egui::ViewportBuilder::default()
+            .with_app_id("pluglens")
+            .with_title(MIRROR_TITLE);
+        if self.mirror_ratio == 0.0 {
+            builder = builder.with_inner_size(ratio.map_or(egui::vec2(400.0, 800.0), fit));
+        }
+        // The phone was turned, or another one was connected.
+        let turned = ratio.filter(|r| (r - self.mirror_ratio).abs() > 0.01);
+        if let Some(ratio) = turned {
+            if self.mirror_ratio != 0.0 {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(fit(ratio)));
+            }
+            self.mirror_ratio = ratio;
+        }
+        let mut open = true;
+        ctx.show_viewport_immediate(id, builder, |ui, _| {
+            let all = ui.max_rect();
+            ui.painter().rect_filled(all, 0.0, egui::Color32::BLACK);
+            if let Some(picture) = &self.picture {
+                let ratio = picture.aspect_ratio();
+                let width = all.width().min(all.height() * ratio);
+                let size = egui::vec2(width, width / ratio);
+                let place = egui::Rect::from_center_size(all.center(), size);
+                ui.put(place, egui::Image::new(picture).fit_to_exact_size(size));
+            }
+            open =
+                !ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
+        });
+        if !open {
+            self.mirror = false;
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, live: &Live) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("PlugLens").size(18.0).strong());
             ui.add_space(8.0);
             let (text, mark) = match live.on {
+                true if live.sound_only => ("Phone sound", Mark::Live),
+                true if live.screen => ("Phone screen", Mark::Live),
                 true => ("Live", Mark::Live),
-                false => ("Waiting for the phone", Mark::Quiet),
+                false => ("Waiting for the iPhone", Mark::Quiet),
             };
             style::pill(ui, text, mark);
-            if live.on {
+            if live.on && !live.sound_only {
                 let size = live.info.as_ref().and_then(|i| i.mode.as_ref());
-                let size = size.map_or(String::new(), |m| match m.resolution.as_str() {
+                let screen = live.pixels.filter(|_| live.screen);
+                let screen = screen.map_or(String::new(), |(w, h)| format!("{w} x {h}   "));
+                let size = size.map_or(screen, |m| match m.resolution.as_str() {
                     "4k" => "4K   ".into(),
                     other => format!("{other}   "),
                 });
@@ -308,6 +390,17 @@ impl Window {
                     self.store.dark = Some(!dark);
                     style::set_dark(ui.ctx(), self.store.dark);
                 }
+                let text = if self.mirror {
+                    "Close mirror window"
+                } else {
+                    "Mirror window"
+                };
+                // Sound alone has nothing to show there.
+                if (self.mirror || !live.sound_only)
+                    && ui.button(text).on_hover_text(MIRROR_HINT).clicked()
+                {
+                    self.toggle_mirror();
+                }
                 if self.wifi.is_some() && ui.button("Wi-Fi").clicked() {
                     self.open_wifi(ui.ctx());
                 }
@@ -325,13 +418,27 @@ impl Window {
 
     /// The picture, or what to do to get one.
     fn stage(&mut self, ui: &mut egui::Ui, live: &Live) {
+        if live.sound_only {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+                ui.label(RichText::new("Sound from your iPhone").size(26.0).strong());
+                ui.add_space(6.0);
+                let text = match (self.store.current.sound, live.sound) {
+                    (false, _) => "The sound is turned off on this computer.",
+                    (true, false) => "Play something on the phone.",
+                    (true, true) => "Playing here, without the phone's screen.",
+                };
+                ui.label(RichText::new(text).color(style::dim(ui)));
+            });
+            return;
+        }
         let Some(picture) = self.picture.clone() else {
             return self.welcome(ui, live);
         };
         let bar = if live.info.is_some() { 56.0 } else { 0.0 };
         let area = ui.available_rect_before_wrap();
         let space = egui::vec2(area.width(), (area.height() - bar).max(1.0));
-        let ratio = PREVIEW_SIZE[0] as f32 / PREVIEW_SIZE[1] as f32;
+        let ratio = picture.aspect_ratio();
         let width = space.x.min(space.y * ratio);
         let size = egui::vec2(width, width / ratio);
         let top = area.min + egui::vec2((space.x - size.x) / 2.0, (space.y - size.y) / 2.0);
@@ -355,7 +462,10 @@ impl Window {
             ui.label(RichText::new("Connect your iPhone").size(26.0).strong());
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Open PlugLens on the phone, then choose one:").color(style::dim(ui)),
+                RichText::new(
+                    "On the iPhone, open PlugLens and tap Webcam or Share screen or sound. Connect with:",
+                )
+                .color(style::dim(ui)),
             );
             ui.add_space(18.0);
             ui.allocate_ui(egui::vec2(400.0, 0.0), |ui| {
@@ -363,7 +473,7 @@ impl Window {
                     ui.label(RichText::new("USB cable").strong());
                     ui.label(
                         RichText::new(
-                            "Best quality, up to 4K 60. Plug it in and unlock the phone.",
+                            "Best quality, up to 4K 60. Plug it in and unlock the iPhone.",
                         )
                         .color(style::dim(ui)),
                     );
@@ -387,7 +497,27 @@ impl Window {
         });
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, info: Option<&Info>) {
+    fn controls(&mut self, ui: &mut egui::Ui, live: &Live) {
+        if live.screen {
+            screen_controls(ui, &mut self.store.current, live);
+            if !live.sound_only {
+                style::card(ui, |ui| {
+                    style::title(ui, "Record in OBS");
+                    ui.label(RichText::new(MIRROR_HINT).color(style::dim(ui)));
+                    ui.add_space(8.0);
+                    let text = if self.mirror {
+                        "Close mirror window"
+                    } else {
+                        "Open mirror window"
+                    };
+                    if style::main_button(ui, text).clicked() {
+                        self.toggle_mirror();
+                    }
+                });
+            }
+            return;
+        }
+        let info = live.info.as_ref();
         let tabs = [
             (Tab::Camera, "Camera"),
             (Tab::Picture, "Picture"),
@@ -466,6 +596,12 @@ impl Window {
 /// What the stream is doing now.
 struct Live {
     on: bool,
+    screen: bool,
+    sound: bool,
+    /// There is no picture.
+    sound_only: bool,
+    /// Size of a shared screen.
+    pixels: Option<(i32, i32)>,
     status: String,
     fps: f64,
     mbit: f64,
@@ -502,6 +638,42 @@ fn warnings(ui: &mut egui::Ui, info: Option<&Info>) {
         1 => _ = style::pill(ui, "Phone is warm", Mark::Alert),
         _ => _ = style::pill(ui, "Phone is hot", Mark::Alert).on_hover_text("Let it cool down"),
     }
+}
+
+/// Instead of the camera's controls, which do nothing for a shared screen.
+fn screen_controls(ui: &mut egui::Ui, s: &mut Settings, live: &Live) {
+    style::card(ui, |ui| {
+        style::title(
+            ui,
+            if live.sound_only {
+                "Phone sound"
+            } else {
+                "Phone screen"
+            },
+        );
+        style::switch(ui, "Play the phone's sound", &mut s.sound);
+        if s.sound {
+            ui.horizontal(|ui| {
+                ui.label("Volume");
+                ui.add(Slider::new(&mut s.volume, 0.0..=1.0).show_value(false));
+            });
+        }
+        let text = match (s.sound, live.sound) {
+            (true, false) => "No sound yet. Play something on the phone.",
+            _ => {
+                "Heard on the phone too? In PlugLens on the phone, turn on \"Hear it only on the computer\"."
+            }
+        };
+        ui.label(RichText::new(text).color(style::dim(ui)));
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(
+                "Choose screen, sound and quality in PlugLens on the phone. You can stop \
+                 there too. Protected films may show a black picture.",
+            )
+            .color(style::dim(ui)),
+        );
+    });
 }
 
 fn choose_lens(s: &mut Settings, id: &str) {
@@ -561,7 +733,7 @@ fn camera_tab(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
         style::title(ui, "Video");
         let before = s.mode();
         if info.modes.is_empty() {
-            ui.label(RichText::new("Update the iPhone app to change these.").color(style::dim(ui)));
+            ui.label(RichText::new("Update the phone app to change these.").color(style::dim(ui)));
         }
         style::name(ui, "Resolution");
         let sizes =
@@ -608,7 +780,9 @@ fn camera_tab(ui: &mut egui::Ui, s: &mut Settings, info: &Info) {
 
     style::card(ui, |ui| {
         style::title(ui, "Exposure");
-        if style::switch(ui, "Automatic", &mut s.auto_exposure) && !s.auto_exposure {
+        if !info.can_expose {
+            s.auto_exposure = true;
+        } else if style::switch(ui, "Automatic", &mut s.auto_exposure) && !s.auto_exposure {
             s.iso = info.iso;
             s.shutter_us = info.shutter_us;
         }

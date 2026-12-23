@@ -5,7 +5,9 @@ use crate::{Result, explain};
 use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
-use pluglens_protocol::{FLAG_ACKS, FLAG_H264, FLAG_KEYFRAME, Kind, Packet};
+use pluglens_protocol::{
+    FLAG_ACKS, FLAG_H264, FLAG_KEYFRAME, FLAG_SCREEN, FLAG_SOUND, Kind, Packet, TURN_SHIFT,
+};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 const DEVICE: &str = "/dev/video10";
 const RETRY: Duration = Duration::from_millis(500);
 
-pub const PREVIEW_SIZE: [usize; 2] = [960, 540];
+const PREVIEW_SIZE: [usize; 2] = [960, 540];
 
 /// The two directions of a connection, so that a command never waits for a video frame.
 pub struct Link {
@@ -31,8 +33,18 @@ pub struct State {
     pub status: String,
     pub fps: f64,
     pub mbit: f64,
-    /// RGBA at `PREVIEW_SIZE`; the window takes it out.
-    pub preview: Option<gst::Buffer>,
+    /// The phone shares its screen instead of a camera.
+    pub screen: bool,
+    /// The sound of the shared screen is playing.
+    pub sound: bool,
+    /// The phone sends only its sound, no picture.
+    pub sound_only: bool,
+    /// Width and height of the pictures the phone sends.
+    pub size: Option<(i32, i32)>,
+    /// How long this PC takes from receiving a picture to showing it.
+    pub delay_ms: f64,
+    /// RGBA and its size; the window takes it out.
+    pub preview: Option<(gst::Buffer, [usize; 2])>,
     /// Leaves the virtual webcam alone, for testing while it is in use.
     pub no_webcam: bool,
     /// Asks `run` to stop.
@@ -120,6 +132,9 @@ impl Drop for Running {
 struct Webcam {
     src: gst_app::AppSrc,
     last_push: Arc<Mutex<Instant>>,
+    /// The newest picture. A phone sends nothing while its screen stands still, so this one is
+    /// repeated then. None while no phone is sending pictures.
+    held: Arc<Mutex<Option<gst::Buffer>>>,
 }
 
 impl Webcam {
@@ -133,7 +148,15 @@ impl Webcam {
         let src = element(&p, "src");
         let running = Running::start(p)?;
         let last_push = Arc::new(Mutex::new(Instant::now()));
-        Ok((running, Self { src, last_push }))
+        let held = Arc::default();
+        Ok((
+            running,
+            Self {
+                src,
+                last_push,
+                held,
+            },
+        ))
     }
 
     fn push(&self, frame: &gst::BufferRef) {
@@ -146,7 +169,7 @@ impl Webcam {
         let _ = self.src.push_buffer(frame);
     }
 
-    /// Shows a placeholder whenever the phone is not sending.
+    /// Shows the last picture again, or a placeholder, whenever the phone is not sending.
     fn keep_alive(self, placeholder: gst::Buffer, open: Arc<AtomicBool>) {
         std::thread::spawn(move || {
             while open.load(Ordering::Relaxed) {
@@ -157,7 +180,8 @@ impl Webcam {
                     while open.load(Ordering::Relaxed)
                         && self.last_push.lock().unwrap().elapsed() > Duration::from_millis(90)
                     {
-                        self.push(&placeholder);
+                        let held = self.held.lock().unwrap().clone();
+                        self.push(held.as_ref().unwrap_or(&placeholder));
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
@@ -184,11 +208,85 @@ impl Drop for Decoder {
     }
 }
 
+/// Plays the sound of a shared screen.
+struct Player {
+    format: (u32, u16),
+    src: gst_app::AppSrc,
+    queue: gst::Element,
+    volume: gst::Element,
+    /// The least sound that was waiting lately, in nanoseconds, and how many packets ago that began.
+    least: (u64, u32),
+    running: Running,
+}
+
+impl Player {
+    /// Sound that always waits longer than this is delay and nothing else.
+    const SPARE: u64 = 25_000_000;
+
+    fn new(format: (u32, u16)) -> Result<Self> {
+        let (rate, channels) = format;
+        let sink = if cfg!(test) {
+            "fakesink"
+        } else if gst::ElementFactory::find("pulsesink").is_some() {
+            // Its usual 200 ms would make the sound late.
+            "pulsesink buffer-time=40000 latency-time=10000"
+        } else {
+            "autoaudiosink"
+        };
+        let p = pipeline(&format!(
+            "appsrc name=src is-live=true format=time do-timestamp=true \
+               caps=audio/x-raw,format=S16LE,layout=interleaved,rate={rate},channels={channels} \
+             ! queue name=queue leaky=downstream max-size-time=150000000 max-size-buffers=0 max-size-bytes=0 \
+             ! audioconvert ! volume name=volume ! audioresample ! {sink} name=out"
+        ))?;
+        let src = element(&p, "src");
+        let out: gst::Element = element(&p, "out");
+        out.set_property("sync", false);
+        Ok(Self {
+            format,
+            src,
+            queue: element(&p, "queue"),
+            volume: element(&p, "volume"),
+            least: (u64::MAX, 0),
+            running: Running::start(p)?,
+        })
+    }
+
+    /// The format and the samples of an `Audio` packet, or None if it makes no sense.
+    fn read(p: &Packet) -> Option<((u32, u16), &[u8])> {
+        let (rate, samples) = p.payload.split_first_chunk::<4>()?;
+        let format = (u32::from_be_bytes(*rate), p.flags);
+        let fine = (8_000..=192_000).contains(&format.0)
+            && (1..=2).contains(&format.1)
+            && samples.len().is_multiple_of(2 * usize::from(format.1));
+        fine.then_some((format, samples))
+    }
+
+    fn play(&mut self, samples: &[u8], volume: f64) -> Result<()> {
+        check(&self.running.0)?;
+        self.volume.set_property("volume", volume.clamp(0.0, 1.0));
+        // A hiccup makes sound pile up, and it would stay late forever. So when some has been
+        // waiting for a whole second, leave out one packet.
+        let waiting = self.queue.property::<u64>("current-level-time");
+        self.least = (self.least.0.min(waiting), self.least.1 + 1);
+        if self.least.1 >= 40 {
+            let late = self.least.0 > Self::SPARE;
+            self.least = (u64::MAX, 0);
+            if late {
+                return Ok(());
+            }
+        }
+        self.src
+            .push_buffer(gst::Buffer::from_slice(samples.to_vec()))?;
+        Ok(())
+    }
+}
+
 fn placeholder(mode: &Mode) -> Result<gst::Buffer> {
     let caps = raw_caps(mode);
     let p = pipeline(&format!(
         "videotestsrc pattern=black num-buffers=1 \
-         ! textoverlay text=\"Open PlugLens on the phone\" font-desc=\"Sans 28\" \
+         ! textoverlay text=\"Open PlugLens on the iPhone\" font-desc=\"Sans 28\" \
              valignment=center halignment=center \
          ! videoconvert ! {caps} ! appsink name=sink sync=false"
     ))?;
@@ -205,7 +303,7 @@ fn placeholder(mode: &Mode) -> Result<gst::Buffer> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     Hevc,
-    /// Only the oldest iPhones, which have no HEVC encoder.
+    /// Old phones, which have no HEVC encoder.
     H264,
 }
 
@@ -262,7 +360,13 @@ impl Codec {
     }
 }
 
-fn decoder(webcam: &Webcam, mode: &Mode, codec: Codec, shared: &Arc<Shared>) -> Result<Decoder> {
+fn decoder(
+    webcam: &Webcam,
+    mode: &Mode,
+    codec: Codec,
+    screen: bool,
+    shared: &Arc<Shared>,
+) -> Result<Decoder> {
     let caps = raw_caps(mode);
     let (video_caps, parse) = (codec.caps(), format!("{}parse", codec.name()));
     let decode = codec
@@ -280,12 +384,25 @@ fn decoder(webcam: &Webcam, mode: &Mode, codec: Codec, shared: &Arc<Shared>) -> 
              ! appsink name=preview sync=false max-buffers=1 drop=true"
         );
     }
+    let mut finish = format!("videoscale add-borders=true ! videoconvert ! {caps} ! {output}");
+    if screen && has_window {
+        // The window shows every pixel the phone sends, because a screen is full of small text. Fitting it to the webcam, which can be 4K,
+        // takes longer, so that happens on the side.
+        finish = format!(
+            "tee name=t t. ! queue leaky=downstream max-size-buffers=1 \
+               ! videoscale add-borders=true ! videoconvert ! {caps} \
+               ! appsink name=sink sync=false max-buffers=1 drop=true \
+             t. ! queue leaky=downstream max-size-buffers=1 \
+               ! videoconvert ! video/x-raw,format=RGBA \
+               ! appsink name=preview sync=false max-buffers=1 drop=true"
+        );
+    }
     // `block` makes a slow decoder push back on the phone, which then drops frames itself.
     let p = pipeline(&format!(
         "appsrc name=src is-live=true format=time do-timestamp=true block=true \
            max-buffers=4 caps={video_caps} \
          ! {parse} ! {decode} ! videoconvert ! videoflip name=flip \
-         ! videobalance name=colour ! videoscale add-borders=true ! videoconvert ! {caps} ! {output}"
+         ! videobalance name=colour ! {finish}"
     ))?;
     let src = element(&p, "src");
     let sink: gst_app::AppSink = element(&p, "sink");
@@ -294,8 +411,9 @@ fn decoder(webcam: &Webcam, mode: &Mode, codec: Codec, shared: &Arc<Shared>) -> 
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
                 let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                if let Some(buffer) = sample.buffer() {
-                    webcam.push(buffer);
+                if let Some(buffer) = sample.buffer_owned() {
+                    webcam.push(&buffer);
+                    *webcam.held.lock().unwrap() = Some(buffer);
                 }
                 Ok(gst::FlowSuccess::Ok)
             })
@@ -308,7 +426,20 @@ fn decoder(webcam: &Webcam, mode: &Mode, codec: Codec, shared: &Arc<Shared>) -> 
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    shared.update(|s| s.preview = sample.buffer_owned());
+                    let waited = sample
+                        .buffer()
+                        .and_then(|b| Some(sink.current_running_time()? - b.pts()?));
+                    // A shared screen changes its size when the phone turns.
+                    let size = sample.caps().and_then(|c| {
+                        let c = c.structure(0)?;
+                        let side = |name| usize::try_from(c.get::<i32>(name).ok()?).ok();
+                        Some([side("width")?, side("height")?])
+                    });
+                    let picture = sample.buffer_owned().zip(size);
+                    shared.update(|s| {
+                        s.preview = picture;
+                        s.delay_ms = waited.map_or(0.0, |t| t.useconds() as f64 / 1000.0);
+                    });
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -345,6 +476,15 @@ impl Drop for OnDrop {
     }
 }
 
+/// Forgets the held picture when dropped, so that the placeholder can show.
+struct Release<'a>(&'a Webcam);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.held.lock().unwrap().take();
+    }
+}
+
 /// Two programs writing to one webcam would mix their pictures.
 fn lock() -> Result<std::fs::File> {
     let folder = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
@@ -371,11 +511,35 @@ fn stream(
         return Err("the app did not say hello".into());
     }
     let codec = Codec::of(&hello);
-    let decoder = decoder(webcam, mode, codec, shared)?;
+    let screen = hello.flags & FLAG_SCREEN != 0;
+    // Dropped after the decoder, whose last pictures must not come back.
+    let _release = Release(webcam);
+    let decoder = decoder(webcam, mode, codec, screen, shared)?;
     let flip: gst::Element = element(&decoder.running.0, "flip");
     let colour: gst::Element = element(&decoder.running.0, "colour");
+    let turning = flip.clone();
+    // How the phone is held, in quarter turns. An iPhone turns the camera's picture by itself.
+    let held_turn = Arc::new(AtomicUsize::new(0));
+    let phone_turn = held_turn.clone();
+    let direction = move |s: &Settings| {
+        let turn = held_turn.load(Ordering::Relaxed);
+        // Rotating and mirroring are meant for the camera.
+        if screen {
+            return ["identity", "90r", "180", "90l"][turn];
+        }
+        let rotate = (s.rotate + 90 * turn as u16) % 360;
+        Settings {
+            rotate,
+            ..s.clone()
+        }
+        .direction()
+    };
+    let new_direction = direction.clone();
     let adjust = move |s: &Settings| {
-        flip.set_property_from_str("video-direction", s.direction());
+        if screen {
+            return;
+        }
+        flip.set_property_from_str("video-direction", direction(s));
         colour.set_property("brightness", s.brightness.clamp(-1.0, 1.0));
         colour.set_property("contrast", s.contrast.clamp(0.0, 2.0));
         colour.set_property("saturation", s.saturation.clamp(0.0, 2.0));
@@ -388,7 +552,7 @@ fn stream(
     control(&sent)?.write_to(&mut writer)?;
     let acks = hello.flags & FLAG_ACKS != 0;
     let mut start = Packet::new(Kind::Start, 0, Vec::new());
-    start.flags = if acks { FLAG_ACKS } else { 0 };
+    start.flags = FLAG_SOUND | if acks { FLAG_ACKS } else { 0 };
     start.write_to(&mut writer)?;
     let writer = Arc::new(Mutex::new(writer));
     let ack_writer = writer.clone();
@@ -420,6 +584,10 @@ fn stream(
 
     let name = String::from_utf8_lossy(&hello.payload).into_owned();
     let mut started = false;
+    let mut turned = 0;
+    let mut player: Option<Player> = None;
+    // Without a working sound output every try takes long, which would hold up the picture.
+    let mut no_player_until = Instant::now();
     let mut last_log = Instant::now();
     let (mut last_time, mut dropped, mut dropped_total) = (None, 0u64, 0u64);
     let (mut since, mut frames, mut bytes) = (Instant::now(), 0u32, 0usize);
@@ -444,6 +612,56 @@ fn stream(
                 shared.update(|s| s.info = Some(info));
                 continue;
             }
+            Kind::Audio if p.payload.is_empty() => {
+                webcam.held.lock().unwrap().take();
+                if !shared.lock().sound_only {
+                    println!("only sound from {name}");
+                    shared.update(|s| {
+                        s.streaming = true;
+                        s.screen = screen;
+                        s.sound_only = true;
+                        s.size = None;
+                        s.status = name.clone();
+                    });
+                }
+                // The time without pictures says nothing about dropped ones.
+                (last_time, since, frames, bytes) = (None, Instant::now(), 0, 0);
+                continue;
+            }
+            Kind::Audio => {
+                let (sound, volume) = {
+                    let s = shared.lock();
+                    (s.settings.sound, s.settings.volume)
+                };
+                match Player::read(&p) {
+                    Some((format, samples)) if sound => {
+                        if player.as_ref().is_none_or(|p| p.format != format)
+                            && Instant::now() >= no_player_until
+                        {
+                            player = Player::new(format)
+                                .inspect_err(|e| {
+                                    println!("no sound: {e}");
+                                    no_player_until = Instant::now() + Duration::from_secs(3);
+                                })
+                                .ok();
+                        }
+                        // The picture matters more, so go on without sound and try again later.
+                        if player
+                            .as_mut()
+                            .is_some_and(|p| p.format != format || p.play(samples, volume).is_err())
+                        {
+                            player = None;
+                            no_player_until = Instant::now() + Duration::from_secs(3);
+                        }
+                    }
+                    _ => player = None,
+                }
+                let playing = player.is_some();
+                if shared.lock().sound != playing {
+                    shared.update(|s| s.sound = playing);
+                }
+                continue;
+            }
             Kind::Video => {}
             _ => continue,
         }
@@ -462,8 +680,20 @@ fn stream(
             println!("streaming from {name}");
             shared.update(|s| {
                 s.streaming = true;
+                s.screen = screen;
+                s.sound = false;
                 s.status = name.clone();
             });
+        }
+        if shared.lock().sound_only {
+            shared.update(|s| s.sound_only = false);
+        }
+        let turn = p.flags >> TURN_SHIFT & 3;
+        if turn != turned {
+            turned = turn;
+            phone_turn.store(turn.into(), Ordering::Relaxed);
+            let direction = new_direction(&shared.lock().settings);
+            turning.set_property_from_str("video-direction", direction);
         }
         // Capture times show frames lost anywhere: in the camera, the encoder or the link.
         if let Some(before) = last_time.replace(p.timestamp_us) {
@@ -478,16 +708,33 @@ fn stream(
         let t = since.elapsed().as_secs_f64();
         if t >= 2.0 {
             let (fps, mbit) = (f64::from(frames) / t, bytes as f64 * 8.0 / t / 1e6);
-            shared.update(|s| (s.fps, s.mbit) = (fps, mbit));
+            let caps = turning.static_pad("sink").and_then(|p| p.current_caps());
+            let size = caps.as_ref().and_then(|c| {
+                let c = c.structure(0)?;
+                Some((c.get("width").ok()?, c.get("height").ok()?))
+            });
+            shared.update(|s| (s.fps, s.mbit, s.size) = (fps, mbit, size));
             if last_log.elapsed() > Duration::from_secs(10) {
                 last_log = Instant::now();
                 dropped_total += dropped;
-                let now = match &shared.lock().info {
+                let info = shared.lock().info.clone();
+                let now = match &info {
                     Some(i) => {
                         let mode = i.mode.as_ref();
                         let mode =
                             mode.map_or("?".into(), |m| format!("{} {}", m.resolution, m.fps));
                         format!("{mode} at {:.0} Mbit/s, heat {}", i.bitrate_mbps, i.heat)
+                    }
+                    None if screen => {
+                        let s = shared.lock();
+                        let late = player.as_ref().map_or(0, |p| {
+                            p.queue.property::<u64>("current-level-time") / 1_000_000
+                        });
+                        format!(
+                            "screen {:?} turned {turned}, {:.0} ms to show it, {late} ms of sound waiting",
+                            s.size.unwrap_or_default(),
+                            s.delay_ms
+                        )
                     }
                     None => "no report".into(),
                 };
@@ -524,6 +771,9 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
     let mut report = |message: String, again: bool| {
         shared.update(|s| {
             s.streaming = false;
+            s.screen = false;
+            s.sound = false;
+            s.sound_only = false;
             s.info = None;
             s.preview = None;
             s.status = message.clone();
@@ -567,26 +817,39 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
     Ok(())
 }
 
+/// What a simulated phone sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Camera,
+    /// The screen with its sound.
+    Screen,
+    /// Only the sound of the screen.
+    Sound,
+}
+
 /// Acts as the phone: echoes pings, and sends a test video after `Start`.
-pub fn fake_phone(addr: &str, codec: Codec) -> Result<()> {
+pub fn fake_phone(addr: &str, codec: Codec, source: Source) -> Result<()> {
     gst::init()?;
     let listener = TcpListener::bind(addr)?;
     println!("fake phone on {}", listener.local_addr()?);
     for stream in listener.incoming() {
-        if let Err(e) = fake_session(stream?, codec) {
+        if let Err(e) = fake_session(stream?, codec, source) {
             println!("disconnected: {}", explain(&*e));
         }
     }
     Ok(())
 }
 
-fn fake_session(mut s: TcpStream, codec: Codec) -> Result<()> {
+fn fake_session(mut s: TcpStream, codec: Codec, source: Source) -> Result<()> {
     s.set_nodelay(true)?;
     let mut hello = Packet::new(Kind::Hello, 0, b"fake phone".to_vec());
     hello.flags = match codec {
         Codec::Hevc => FLAG_ACKS,
         Codec::H264 => FLAG_ACKS | FLAG_H264,
     };
+    if source != Source::Camera {
+        hello.flags |= FLAG_SCREEN;
+    }
     hello.write_to(&mut s)?;
     let settings = Arc::new(Mutex::new(Settings::default()));
     loop {
@@ -608,11 +871,28 @@ fn fake_session(mut s: TcpStream, codec: Codec) -> Result<()> {
                         }
                     }
                 });
-                return fake_video(&mut s, &latest, codec);
+                return match source {
+                    Source::Sound => fake_sound(&mut s),
+                    _ => fake_video(&mut s, &latest, codec, source == Source::Screen),
+                };
             }
             _ => {}
         }
     }
+}
+
+/// The next `count` samples of a quiet 440 Hz tone.
+fn tone(played: &mut u32, count: u32) -> Packet {
+    let mut payload = 44_100u32.to_be_bytes().to_vec();
+    for i in *played..*played + count {
+        let angle = f64::from(i % 44_100) * 440.0 / 44_100.0 * std::f64::consts::TAU;
+        let sample = ((angle.sin() * 2000.0) as i16).to_le_bytes();
+        payload.extend([sample, sample].concat());
+    }
+    *played += count;
+    let mut packet = Packet::new(Kind::Audio, 0, payload);
+    packet.flags = 2;
+    packet
 }
 
 fn fake_info(s: &Settings) -> Info {
@@ -641,6 +921,7 @@ fn fake_info(s: &Settings) -> Info {
         can_hdr: true,
         lens: s.lens.clone(),
         max_zoom: 10.0,
+        can_expose: true,
         can_focus: s.lens == "wide" || s.lens == "tele",
         can_set_white_balance: true,
         has_torch: s.lens != "front",
@@ -660,12 +941,35 @@ fn fake_info(s: &Settings) -> Info {
     }
 }
 
-fn fake_video(s: &mut TcpStream, settings: &Mutex<Settings>, codec: Codec) -> Result<()> {
+fn fake_sound(s: &mut TcpStream) -> Result<()> {
+    let mut played = 0;
+    for i in 0u32.. {
+        if i.is_multiple_of(10) {
+            Packet::new(Kind::Audio, 0, Vec::new()).write_to(s)?;
+        }
+        tone(&mut played, 882).write_to(s)?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn fake_video(
+    s: &mut TcpStream,
+    settings: &Mutex<Settings>,
+    codec: Codec,
+    screen: bool,
+) -> Result<()> {
     let (mode, bitrate) = {
         let s = settings.lock().unwrap();
         (s.mode(), s.bitrate_mbps * 1000.0)
     };
-    let (caps, fps) = (raw_caps(&mode), mode.fps);
+    let fps = mode.fps;
+    let caps = if screen {
+        // What an iPhone 12 Pro Max sends.
+        "video/x-raw,format=I420,width=886,height=1918".into()
+    } else {
+        raw_caps(&mode)
+    };
     let (name, video_caps) = (codec.name(), codec.caps());
     let encode = if gst::ElementFactory::find(&format!("nv{name}enc")).is_some() {
         format!("videoconvert ! nv{name}enc zerolatency=true bitrate={bitrate:.0} gop-size=60")
@@ -683,6 +987,7 @@ fn fake_video(s: &mut TcpStream, settings: &Mutex<Settings>, codec: Codec) -> Re
     let sink: gst_app::AppSink = element(&p, "sink");
     let running = Running::start(p)?;
     let mut last_info = Instant::now();
+    let mut played = 0;
     while let Ok(sample) = sink.pull_sample() {
         let buffer = sample.buffer().ok_or("empty sample")?;
         let time = buffer.pts().map_or(0, |t| t.useconds());
@@ -690,7 +995,15 @@ fn fake_video(s: &mut TcpStream, settings: &Mutex<Settings>, codec: Codec) -> Re
         if !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT) {
             packet.flags = FLAG_KEYFRAME;
         }
+        if screen {
+            // Turns the phone every three seconds.
+            packet.flags |= ((time / 3_000_000 % 4) as u16) << TURN_SHIFT;
+        }
         packet.write_to(s)?;
+        if screen {
+            tone(&mut played, 44_100 / fps).write_to(s)?;
+            continue;
+        }
         if last_info.elapsed() > Duration::from_millis(400) {
             last_info = Instant::now();
             let info = serde_json::to_vec(&fake_info(&settings.lock().unwrap()))?;
@@ -738,17 +1051,17 @@ mod tests {
 
     /// Starts a simulated phone and streams from it into nowhere.
     fn start(settings: Settings) -> Session {
-        start_with(settings, Codec::Hevc)
+        start_with(settings, Codec::Hevc, Source::Camera)
     }
 
-    fn start_with(settings: Settings, codec: Codec) -> Session {
+    fn start_with(settings: Settings, codec: Codec, source: Source) -> Session {
         static LOCK: Mutex<()> = Mutex::new(());
         let one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         gst::init().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let phone = std::thread::spawn(move || {
-            let _ = fake_session(listener.accept().unwrap().0, codec);
+            let _ = fake_session(listener.accept().unwrap().0, codec, source);
         });
         let shared = Shared::new(settings);
         let _ = shared.on_change.set(Box::new(|| {}));
@@ -789,9 +1102,58 @@ mod tests {
     fn an_old_phone_that_sends_h264_works_too() {
         gst::init().unwrap();
         assert!(Codec::H264.decoders().count() > 0, "no H.264 decoder");
-        let session = start_with(Settings::default(), Codec::H264);
+        let session = start_with(Settings::default(), Codec::H264, Source::Camera);
         wait_for(&session, "preview", |s| s.preview.is_some());
         assert!(session.lock().streaming, "{}", session.lock().status);
+    }
+
+    #[test]
+    fn a_shared_screen_keeps_every_pixel_and_has_sound_that_can_be_turned_off() {
+        let session = start_with(Settings::default(), Codec::Hevc, Source::Screen);
+        let size = |s: &State| s.preview.as_ref().map(|p| p.1);
+        wait_for(&session, "preview", |s| size(s) == Some([886, 1918]));
+        wait_for(&session, "sound", |s| s.sound);
+        assert!(session.lock().screen);
+        // The fake phone has turned by now.
+        std::thread::sleep(Duration::from_millis(3200));
+        session.lock().preview = None;
+        wait_for(&session, "preview after turning", |s| {
+            size(s) == Some([1918, 886])
+        });
+        session.lock().settings.sound = false;
+        wait_for(&session, "silence", |s| !s.sound);
+        assert!(session.lock().streaming, "{}", session.lock().status);
+    }
+
+    #[test]
+    fn sound_without_a_picture_plays() {
+        let session = start_with(Settings::default(), Codec::Hevc, Source::Sound);
+        wait_for(&session, "sound", |s| s.sound && s.sound_only);
+        // Longer than anything that could end a stream without pictures.
+        std::thread::sleep(Duration::from_secs(5));
+        let s = session.lock();
+        assert!(s.streaming && s.screen && s.sound, "{}", s.status);
+        assert!(s.preview.is_none());
+    }
+
+    #[test]
+    fn broken_sound_packets_are_ignored() {
+        let packet = |rate: u32, channels, samples: &[u8]| {
+            let payload = [&rate.to_be_bytes(), samples].concat();
+            let mut p = Packet::new(Kind::Audio, 0, payload);
+            p.flags = channels;
+            p
+        };
+        assert!(Player::read(&packet(44_100, 2, &[0; 8])).is_some());
+        for bad in [
+            packet(0, 2, &[0; 8]),
+            packet(44_100, 0, &[0; 8]),
+            packet(44_100, 9, &[0; 8]),
+            packet(44_100, 2, &[0; 7]),
+            Packet::new(Kind::Audio, 0, vec![1]),
+        ] {
+            assert!(Player::read(&bad).is_none());
+        }
     }
 
     #[test]

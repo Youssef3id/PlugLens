@@ -8,3 +8,9 @@
 /ios/PlugLens.xcodeproj
 /ios/build
 /docs/store/screenshots
+/android/.gradle
+/android/.kotlin
+/android/**/build
+/android/local.properties
+*.jks
+*.keystore

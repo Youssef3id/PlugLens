@@ -1,6 +1,14 @@
 version: 1
 bundleID: dev.pluglens.app
 infoPath: Info.plist
+entitlementsPath: Support/PlugLens.entitlements
 iconPath: Assets.xcassets/AppIcon.appiconset/AppIcon.png
 resources:
   - Resources/PrivacyInfo.xcprivacy
+product: PlugLens
+extensions:
+  - product: ScreenShare
+    infoPath: Support/ScreenShare-Info.plist
+    entitlementsPath: Support/PlugLens.entitlements
+    resources:
+      - Resources/PrivacyInfo.xcprivacy

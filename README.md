@@ -5,6 +5,8 @@ Use an iPhone as a high-quality webcam on Linux, by USB cable or Wi-Fi.
 - Up to 4K at 60 fps, in any app that can use a webcam: Chrome, Firefox, Discord, OBS
 - Live preview and full control from the PC: lens, zoom, focus, exposure, white balance,
   flashlight, stabilization, HDR, colour, flip and rotate
+- The phone's screen and sound on the PC, or only its sound. **Mirror window** shows just the
+  picture, to record in OBS
 - Encrypted Wi-Fi, paired by scanning a QR code
 - Private: the video goes straight from the phone to the PC, never through a server
 

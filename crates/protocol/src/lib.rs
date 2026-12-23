@@ -6,6 +6,8 @@
 use std::io::{self, Read, Write};
 
 pub const DEVICE_PORT: u16 = 7797;
+/// Open only while the phone shares its screen.
+pub const SCREEN_PORT: u16 = 7796;
 pub const VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 20;
 /// Upper bound on a payload, so a corrupt length cannot exhaust memory.
@@ -34,6 +36,10 @@ pub enum Kind {
     Auth = 9,
     /// The PC has received the video frame with this timestamp.
     Ack = 10,
+    /// Sound of the shared screen: the sample rate (4 bytes, big-endian), then 16-bit
+    /// little-endian samples. `flags` is the number of channels.
+    /// Without a payload: the phone sends only sound now, no picture. It repeats this.
+    Audio = 11,
 }
 
 /// Set in `flags` on a `Video` packet that can be decoded without earlier frames.
@@ -45,6 +51,15 @@ pub const FLAG_ACKS: u16 = 1;
 /// Set on `Hello` by an old phone that sends H.264, because it cannot compress HEVC.
 pub const FLAG_H264: u16 = 2;
 
+/// Set on `Hello` when the video is the phone's screen, not its camera.
+pub const FLAG_SCREEN: u16 = 4;
+
+/// Set on `Start` by a PC that can play `Audio`.
+pub const FLAG_SOUND: u16 = 2;
+
+/// Where the flags of a `Video` packet hold how many quarter turns clockwise make it upright.
+pub const TURN_SHIFT: u16 = 4;
+
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
     fn try_from(v: u8) -> io::Result<Self> {
@@ -55,6 +70,7 @@ impl TryFrom<u8> for Kind {
             4 => Self::Start,
             5 => Self::Video,
             6 => Self::Notice,
+            11 => Self::Audio,
             7 => Self::Info,
             8 => Self::Control,
             9 => Self::Auth,

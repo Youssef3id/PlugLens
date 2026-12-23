@@ -58,21 +58,30 @@ struct Pairing: Codable, Equatable {
         kSecClass: kSecClassGenericPassword, kSecAttrService: "pluglens.pairing", kSecAttrAccount: "pc",
     ]
 
+    /// Lets `ScreenShare` read what the app saved.
+    private static let shared = query.merging([kSecAttrAccessGroup: AppGroup.name]) { a, _ in a }
+
     static func load() -> Pairing? {
-        var result: CFTypeRef?
-        let wanted = query.merging([kSecReturnData: true]) { a, _ in a }
-        guard SecItemCopyMatching(wanted as CFDictionary, &result) == errSecSuccess, let data = result as? Data
-        else { return nil }
-        return try? JSONDecoder().decode(Pairing.self, from: data)
+        // The second place is where older versions saved it.
+        for place in [shared, query] {
+            var result: CFTypeRef?
+            let wanted = place.merging([kSecReturnData: true]) { a, _ in a }
+            if SecItemCopyMatching(wanted as CFDictionary, &result) == errSecSuccess, let data = result as? Data {
+                return try? JSONDecoder().decode(Pairing.self, from: data)
+            }
+        }
+        return nil
     }
 
     func save() {
         guard let data = try? JSONEncoder().encode(self) else { return }
         Self.forget()
-        let item = Self.query.merging([
-            kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]) { a, _ in a }
-        SecItemAdd(item as CFDictionary, nil)
+        for place in [Self.shared, Self.query] {
+            let item = place.merging([
+                kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ]) { a, _ in a }
+            if SecItemAdd(item as CFDictionary, nil) == errSecSuccess { return }
+        }
     }
 
     static func forget() { SecItemDelete(query as CFDictionary) }

@@ -40,6 +40,10 @@ pub struct Settings {
     pub contrast: f64,
     pub saturation: f64,
     pub hue: f64,
+    /// Play the sound of a shared screen. Done on the PC.
+    pub sound: bool,
+    /// From 0 to 1.
+    pub volume: f64,
 }
 
 impl Default for Settings {
@@ -70,6 +74,8 @@ impl Default for Settings {
             contrast: 1.0,
             saturation: 1.0,
             hue: 0.0,
+            sound: true,
+            volume: 1.0,
         }
     }
 }
@@ -156,6 +162,9 @@ pub struct Info {
     pub lens: String,
     pub max_zoom: f64,
     pub can_focus: bool,
+    /// False on simple Android phones, which only have automatic exposure.
+    #[serde(default = "yes")]
+    pub can_expose: bool,
     pub can_set_white_balance: bool,
     pub has_torch: bool,
     pub min_iso: f64,
@@ -173,6 +182,10 @@ pub struct Info {
     /// What the phone sends now; less than the setting when the connection is slow.
     #[serde(default)]
     pub bitrate_mbps: f64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The saved file: the last used settings and the named presets.

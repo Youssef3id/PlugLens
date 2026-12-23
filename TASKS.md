@@ -77,6 +77,42 @@ Done when:
 - [ ] Test H.264 on an iPhone 6s or first SE, and measure the delay
 - [ ] Test again on the 12 Pro Max
 
+## Share the screen with its sound (version 1.1)
+
+- [x] A second program inside the app (`ios/Sources/ScreenShare`), installed from Linux
+- [x] PC: larger preview, sound, turning; tested with `pluglens fake-phone ADDR --screen`
+- [x] Picture and sound by cable on the iPhone
+- [x] Start screen with choices; quality, 30 or 60 fps and sound chosen on the phone; volume on the PC
+- [ ] Test on the iPhone: less delay, the new options, Wi-Fi, turning the phone, then the camera again
+- [x] Share only the sound, without the screen; tested with `pluglens fake-phone ADDR --sound`
+- [ ] Test on the iPhone: sound only, switching while sharing, and "Hear it only on the computer"
+      (the phone's volume goes to zero, the PC still plays, and it comes back after stopping)
+- [ ] Sharper picture of sideways apps. iOS 27 gives 888 x 1920 upright but only 410 x 888 sideways
+      (12 Pro Max, measured), also when sharing starts sideways. The PC cannot repair that. To try:
+      AirPlay (UxPlay builds on this PC, not tried with the phone yet; GPL, so it must stay a separate
+      program), or capture over the cable like QuickTime
+- [ ] Watch its memory during a game: iOS ends it above about 50 MB
+- [ ] Build it on the Mac (GitHub Actions)
+- [ ] Before release: add it to the privacy policy, help page and store texts
+- [ ] Microphone together with the app sound
+
+## Later: Android (hidden for now, iPhone only)
+
+The code stays in `android/`, but users see nothing of it. To bring it back, set `ANDROID` to true in
+`crates/cli/src/main.rs` and add Android to the README and the PC texts. Install by cable with
+`bash scripts/android.sh`; test with `cd android && ./gradlew testDebugUnitTest lintDebug`.
+
+- [x] Webcam with the controls of the PC, screen and sound, sound only, QR code, own page design
+- [x] PC: finds Android phones through `adb`; "Mirror window" with only the picture, for OBS
+- [x] Tested in the emulator (Android 14): camera, screen, sound with the phone silent, turning, Wi-Fi
+- [ ] Test on real phones: 1080p60 and 4K, all lenses, manual focus, exposure and white balance,
+      flashlight, HEVC, scanning the code, heat
+- [ ] Test on Android 10 and on 15 or newer
+- [ ] Record video on the phone, like the iPhone app
+- [ ] You: Google Play developer account ($25 once), and a signing key that you keep safe
+- [ ] Privacy policy and store texts for Android; declare the screen sharing service in Play
+- [ ] Ads and the purchase that removes them, together with the iPhone app
+
 ## Milestone 5: microphone
 
 - [ ] iPhone microphone available as a mic on the PC

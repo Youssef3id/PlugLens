@@ -2,10 +2,8 @@ import SwiftUI
 
 /// Records video without a computer.
 struct RecorderView: View {
-    /// Called when the camera is free again.
     let onClose: () -> Void
     @StateObject private var recorder = Recorder()
-    @Environment(\.dismiss) private var dismiss
     @State private var front = false
     @State private var use4K = false
     @State private var deleting = false
@@ -17,7 +15,7 @@ struct RecorderView: View {
             PreviewView(session: recorder.session, device: recorder.device).ignoresSafeArea()
             VStack(spacing: 12) {
                 HStack {
-                    Button("Close") { dismiss() }.disabled(recording)
+                    Button("Close", action: onClose).disabled(recording)
                     Spacer()
                     if let started = recorder.started {
                         Label { Text(started, style: .timer).monospacedDigit() } icon: { Image(systemName: "circle.fill") }
@@ -87,10 +85,7 @@ struct RecorderView: View {
             Button("Delete", role: .destructive) { recorder.deleteUnsaved() }
         }
         .onAppear { recorder.open(front: front, use4K: use4K) }
-        .onDisappear {
-            recorder.close()
-            onClose()
-        }
+        .onDisappear { recorder.close() }
     }
 
     private static var screen: UIInterfaceOrientation {

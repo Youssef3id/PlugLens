@@ -4,13 +4,22 @@ mod style;
 mod webcam;
 mod wifi;
 
-use pluglens_protocol::{DEVICE_PORT, Kind, Packet};
-use pluglens_usb as usb;
+use pluglens_protocol::{DEVICE_PORT, Kind, Packet, SCREEN_PORT};
+use pluglens_usb::{self as usb, adb};
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::process::Stdio;
+use std::sync::Once;
 use std::time::{Duration, Instant};
+use webcam::Source;
+
+/// The Android app is not offered yet. True makes the PC look for Android phones on the cable.
+const ANDROID: bool = false;
+/// The names that `android/app/src/main/kotlin/dev/pluglens/app/Link.kt` listens on.
+const ANDROID_SCREEN: &str = "pluglens.screen";
+const ANDROID_CAMERA: &str = "pluglens.camera";
 
 /// Longer than any gap in a healthy stream; reaching it means iOS paused the app.
 const READ_TIMEOUT: Duration = Duration::from_secs(4);
@@ -24,11 +33,13 @@ const USAGE: &str = "usage:
   pluglens --wifi              open the window with the QR code for Wi-Fi
   pluglens start              webcam only, without a window
   pluglens start --tcp ADDR   same, over TCP (for fake-phone)
-  pluglens devices            list iPhones connected by USB
-  pluglens probe              test the link to the app on the iPhone
+  pluglens devices            list phones connected by USB
+  pluglens probe              test the link to the app on the phone
   pluglens probe --tcp ADDR   same test over TCP (for fake-phone)
   pluglens fake-phone ADDR    act as the phone, for testing without one
-  pluglens fake-phone ADDR --h264   same, as an old iPhone without HEVC";
+  pluglens fake-phone ADDR --h264   same, as an old iPhone without HEVC
+  pluglens fake-phone ADDR --screen same, sharing its screen with sound
+  pluglens fake-phone ADDR --sound  same, sharing only its sound";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,10 +75,21 @@ fn main() {
             webcam::run(|| tcp_link(addr), &shared)
         }
         ["devices"] => list(),
-        ["probe"] => connect_usb().and_then(probe),
+        ["probe"] => connect_android().and_then(|android| match android {
+            Some(stream) => probe(stream),
+            None => connect_iphone().and_then(probe),
+        }),
         ["probe", "--tcp", addr] => connect_tcp(addr).and_then(probe),
-        ["fake-phone", addr] => webcam::fake_phone(addr, webcam::Codec::Hevc),
-        ["fake-phone", addr, "--h264"] => webcam::fake_phone(addr, webcam::Codec::H264),
+        ["fake-phone", addr] => webcam::fake_phone(addr, webcam::Codec::Hevc, Source::Camera),
+        ["fake-phone", addr, "--h264"] => {
+            webcam::fake_phone(addr, webcam::Codec::H264, Source::Camera)
+        }
+        ["fake-phone", addr, "--screen"] => {
+            webcam::fake_phone(addr, webcam::Codec::Hevc, Source::Screen)
+        }
+        ["fake-phone", addr, "--sound"] => {
+            webcam::fake_phone(addr, webcam::Codec::Hevc, Source::Sound)
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -89,22 +111,32 @@ fn explain(e: &(dyn Error + 'static)) -> String {
     }
 }
 
+const NO_PHONE: &str = "no iPhone on the cable. Plug it in and unlock it, or connect by Wi-Fi.";
+
 fn find_devices() -> Result<Vec<usb::Device>> {
     usb::devices(Path::new(usb::DEFAULT_SOCKET)).map_err(|e| match e.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
-            "no iPhone on the cable. Plug it in and unlock it, or connect by Wi-Fi.".into()
-        }
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => NO_PHONE.into(),
         _ => e.into(),
     })
 }
 
 fn list() -> Result<()> {
-    let devices = find_devices()?;
-    if devices.is_empty() {
+    // Each kind of phone needs its own service, and many people have only one of them.
+    let iphones = find_devices().unwrap_or_default();
+    let androids = find_androids();
+    if iphones.is_empty() && androids.is_empty() {
         println!("no iPhone found");
     }
-    for d in devices {
-        println!("{}", d.udid);
+    for d in iphones {
+        println!("iPhone {}", d.udid);
+    }
+    for p in androids {
+        let state = if p.allowed {
+            ""
+        } else {
+            " (USB debugging is not allowed yet)"
+        };
+        println!("Android {}{state}", p.serial);
     }
     Ok(())
 }
@@ -125,7 +157,18 @@ fn any_link(wifi: &wifi::Wifi) -> Result<webcam::Link> {
 }
 
 fn usb_link() -> Result<webcam::Link> {
-    let stream = connect_usb()?;
+    let iphone = match connect_iphone() {
+        Ok(stream) => {
+            return Ok(webcam::Link {
+                writer: Box::new(stream.try_clone()?),
+                reader: Box::new(stream),
+            });
+        }
+        Err(e) => e,
+    };
+    let Some(stream) = connect_android()? else {
+        return Err(iphone);
+    };
     Ok(webcam::Link {
         writer: Box::new(stream.try_clone()?),
         reader: Box::new(stream),
@@ -140,12 +183,52 @@ fn tcp_link(addr: &str) -> Result<webcam::Link> {
     })
 }
 
-fn connect_usb() -> Result<std::os::unix::net::UnixStream> {
-    let device = find_devices()?
-        .into_iter()
-        .next()
-        .ok_or("no iPhone found. Plug it in, unlock it and tap Trust.")?;
-    let stream = usb::connect(Path::new(usb::DEFAULT_SOCKET), &device, DEVICE_PORT)?;
+fn find_androids() -> Vec<adb::Phone> {
+    static STARTED: Once = Once::new();
+    if !ANDROID {
+        return Vec::new();
+    }
+    adb::phones(adb::DEFAULT_SERVER).unwrap_or_else(|_| {
+        // Not everyone has it, and then there is nothing to say.
+        STARTED.call_once(|| {
+            let mut command = std::process::Command::new("adb");
+            command.arg("start-server");
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            if let Ok(mut child) = command.spawn() {
+                std::thread::spawn(move || child.wait());
+            }
+        });
+        Vec::new()
+    })
+}
+
+/// None if there is no Android phone on the cable.
+fn connect_android() -> Result<Option<TcpStream>> {
+    let phones = find_androids();
+    let Some(phone) = phones.iter().find(|p| p.allowed).or(phones.first()) else {
+        return Ok(None);
+    };
+    if !phone.allowed {
+        return Err("look at the phone and allow USB debugging for this computer".into());
+    }
+    let connect = |name| adb::connect(adb::DEFAULT_SERVER, phone, name);
+    let stream = connect(ANDROID_SCREEN)
+        .or_else(|_| connect(ANDROID_CAMERA))
+        .map_err(|e| match e.kind() {
+            ErrorKind::ConnectionRefused => {
+                "open PlugLens on the phone and tap Webcam or Share screen or sound".into()
+            }
+            _ => explain(&e),
+        })?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    Ok(Some(stream))
+}
+
+fn connect_iphone() -> Result<std::os::unix::net::UnixStream> {
+    let device = find_devices()?.into_iter().next().ok_or(NO_PHONE)?;
+    let connect = |port| usb::connect(Path::new(usb::DEFAULT_SOCKET), &device, port);
+    // Closed unless the phone is sharing its screen, and then the camera is off.
+    let stream = connect(SCREEN_PORT).or_else(|_| connect(DEVICE_PORT))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     Ok(stream)
 }

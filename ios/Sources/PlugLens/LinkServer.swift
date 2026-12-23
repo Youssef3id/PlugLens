@@ -29,6 +29,8 @@ final class LinkServer: ObservableObject {
     private var announced = false
 
     init() {
+        // Saving again moves a pairing from an older version to where `ScreenShare` can read it.
+        pairing?.save()
         camera.onDevice = { [weak self] device in
             DispatchQueue.main.async {
                 guard let self, self.device !== device else { return }
@@ -40,7 +42,7 @@ final class LinkServer: ObservableObject {
     /// Call on the main thread. Safe to call again when the app returns to the foreground.
     func start() {
         let device = UIDevice.current
-        let text = Data("\(Self.modelIdentifier()), \(device.systemName) \(device.systemVersion)".utf8)
+        let text = Data("\(Compressor.phoneModel), \(device.systemName) \(device.systemVersion)".utf8)
         let known = pairing
         queue.async { [self] in
             hello = text
@@ -143,7 +145,7 @@ final class LinkServer: ObservableObject {
             switch state {
             case .ready:
                 self.show("Connected")
-                let flags = Packet.acksFlag | (Camera.usesHEVC ? 0 : Packet.h264Flag)
+                let flags = Packet.acksFlag | (Compressor.usesHEVC ? 0 : Packet.h264Flag)
                 new.send(content: first + Packet(kind: .hello, flags: flags, payload: self.hello).encoded(),
                          completion: .contentProcessed { _ in })
                 self.readHeader(new)
@@ -213,7 +215,7 @@ final class LinkServer: ObservableObject {
             })
     }
 
-    private func send(_ frame: Camera.Frame, _ c: NWConnection) {
+    private func send(_ frame: Compressor.Frame, _ c: NWConnection) {
         guard c === connection else { return }
         if !announced {
             announced = true
@@ -253,13 +255,5 @@ final class LinkServer: ObservableObject {
 
     private func show(_ text: String) {
         DispatchQueue.main.async { self.status = text }
-    }
-
-    static func modelIdentifier() -> String {
-        var info = utsname()
-        uname(&info)
-        return withUnsafeBytes(of: &info.machine) { raw in
-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-        }
     }
 }

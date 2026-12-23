@@ -2,13 +2,19 @@ import Foundation
 
 /// Wire format shared with the PC. Keep in step with `crates/protocol/src/lib.rs`.
 struct Packet: Equatable {
-    enum Kind: UInt8 { case hello = 1, ping = 2, pong = 3, start = 4, video = 5, notice = 6, info = 7, control = 8, auth = 9, ack = 10 }
+    enum Kind: UInt8 { case hello = 1, ping = 2, pong = 3, start = 4, video = 5, notice = 6, info = 7, control = 8, auth = 9, ack = 10, audio = 11 }
 
     static let keyframeFlag: UInt16 = 1
     /// On `hello`: the phone wants an `ack` per frame. On `start`: the PC sends them.
     static let acksFlag: UInt16 = 1
     /// On `hello`: the video is H.264, because this phone cannot compress HEVC.
     static let h264Flag: UInt16 = 2
+    /// On `hello`: the video is the screen, not the camera.
+    static let screenFlag: UInt16 = 4
+    /// On `start`: the PC can play `audio`.
+    static let soundFlag: UInt16 = 2
+    /// Where the flags of a `video` packet hold the quarter turns clockwise that make it upright.
+    static let turnShift: UInt16 = 4
 
     struct Header: Equatable {
         var kind: Kind
@@ -18,6 +24,8 @@ struct Packet: Equatable {
     }
 
     static let port: UInt16 = 7797
+    /// Open only while the screen is shared.
+    static let screenPort: UInt16 = 7796
     static let version: UInt8 = 1
     static let headerLength = 20
     static let maxPayload = 16 * 1024 * 1024

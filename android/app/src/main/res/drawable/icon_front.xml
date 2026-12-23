@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/pluglens.svg, with the empty border that Android cuts its own shape from. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="176" android:viewportHeight="176">
+    <group android:translateX="24" android:translateY="24">
+        <path android:fillColor="#F7F4EE" android:pathData="M50,20h28a12,12 0 0 1 12,12v64a12,12 0 0 1 -12,12h-28a12,12 0 0 1 -12,-12v-64a12,12 0 0 1 12,-12z" />
+        <path android:fillColor="#14171F" android:pathData="M45,64a19,19 0 1 0 38,0a19,19 0 1 0 -38,0z" />
+        <path android:fillColor="#F4512C" android:pathData="M52,64a12,12 0 1 0 24,0a12,12 0 1 0 -24,0z" />
+        <path android:fillColor="#F7F4EE" android:pathData="M56.5,60a3.5,3.5 0 1 0 7,0a3.5,3.5 0 1 0 -7,0z" />
+    </group>
+</vector>

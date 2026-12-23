@@ -1,4 +1,7 @@
 //! Minimal blocking client for `usbmuxd`, the daemon that tunnels TCP to an iPhone over USB.
+//! `adb` does the same for Android phones.
+
+pub mod adb;
 
 use plist::{Dictionary, Value};
 use std::io::{self, Read, Write};
@@ -105,7 +108,7 @@ pub fn connect(socket: &Path, device: &Device, port: u16) -> io::Result<UnixStre
         )),
         Some(3) => Err(io::Error::new(
             io::ErrorKind::ConnectionRefused,
-            "the PlugLens app is not open on the phone",
+            "open PlugLens on the phone and tap Webcam or Share screen",
         )),
         other => Err(invalid(format!(
             "usbmuxd refused the connection: {other:?}"

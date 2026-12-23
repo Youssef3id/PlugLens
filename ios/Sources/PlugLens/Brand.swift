@@ -6,6 +6,9 @@ enum Brand {
     /// The pages in `site/`: help, and the privacy policy that Apple wants to see in the app.
     static let site = URL(string: "https://youssef3id.github.io/pluglens-site/")!
 
+    /// Some symbols are missing on the oldest systems.
+    static func symbol(_ name: String) -> String { UIImage(systemName: name) == nil ? "camera" : name }
+
     static let ink = Color(uiColor: inkColor)
     /// Only for what is live or the main button. Text on it is always `ink`.
     static let coral = Color(red: 244 / 255, green: 81 / 255, blue: 44 / 255)

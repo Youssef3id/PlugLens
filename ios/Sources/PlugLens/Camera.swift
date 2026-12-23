@@ -1,15 +1,8 @@
 import AVFoundation
 import CoreMotion
-import VideoToolbox
 
-/// Captures one of the cameras and compresses it as HEVC, or as H.264 on phones without an HEVC encoder.
+/// Captures one of the cameras and compresses it.
 final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    struct Frame {
-        var data: Data
-        var isKeyframe: Bool
-        var timestampUs: UInt64
-    }
-
     private struct Failure: LocalizedError {
         var errorDescription: String?
         init(_ text: String) { errorDescription = text }
@@ -71,15 +64,15 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var onInfo: ((CameraInfo) -> Void)?
     private var infoTimer: DispatchSourceTimer?
 
-    private var encoder: VTCompressionSession?
-    private var onFrame: ((Frame) -> Void)?
+    private var encoder: Compressor?
+    private var onFrame: ((Compressor.Frame) -> Void)?
     private var needsKeyframe = false
     private var paused = false
     /// The most the connection can take, in bits per second. Owned by `sessionQueue`.
     private var bitrateLimit = Int.max
 
     /// The callbacks are called on private queues.
-    func start(onFrame: @escaping (Frame) -> Void, onInfo: @escaping (CameraInfo) -> Void,
+    func start(onFrame: @escaping (Compressor.Frame) -> Void, onInfo: @escaping (CameraInfo) -> Void,
                onError: @escaping (String) -> Void) {
         AVCaptureDevice.requestAccess(for: .video) { [self] allowed in
             guard allowed else {
@@ -151,17 +144,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     private func sendBitrate() {
         let wanted = bitrate
-        videoQueue.async { [self] in
-            guard let encoder else { return }
-            Self.setBitrate(wanted, on: encoder)
-        }
-    }
-
-    private static func setBitrate(_ bitrate: Int, on encoder: VTCompressionSession) {
-        VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
-        // Limits bursts: at most 1.5 times the average in any quarter of a second.
-        let burst = [bitrate / 8 * 3 / 8, 0.25] as [Any]
-        VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_DataRateLimits, value: burst as CFArray)
+        videoQueue.async { self.encoder?.setBitrate(wanted) }
     }
 
     /// Makes the next frame decodable without earlier ones.
@@ -440,30 +423,14 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     func captureOutput(_: AVCaptureOutput, didOutput sample: CMSampleBuffer, from _: AVCaptureConnection) {
         guard !paused, let encoder, let onFrame, let image = CMSampleBufferGetImageBuffer(sample) else { return }
-        let options = needsKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        encoder.compress(image, at: CMSampleBufferGetPresentationTimeStamp(sample), keyframe: needsKeyframe, done: onFrame)
         needsKeyframe = false
-        VTCompressionSessionEncodeFrame(
-            encoder, imageBuffer: image,
-            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
-            duration: .invalid, frameProperties: options, infoFlagsOut: nil
-        ) { status, _, encoded in
-            guard status == noErr, let encoded, let frame = Self.frame(from: encoded) else { return }
-            onFrame(frame)
-        }
     }
 
     // MARK: Encoding
 
-    /// The iPhone 6s, 6s Plus and first SE (all "iPhone8,x") have no HEVC encoder.
-    static let usesHEVC: Bool = {
-        if LinkServer.modelIdentifier().hasPrefix("iPhone8,") { return false }
-        guard let test = try? makeEncoder(.fallback, bitrate: 10_000_000, hevc: true) else { return false }
-        defer { VTCompressionSessionInvalidate(test) }
-        return VTCompressionSessionPrepareToEncodeFrames(test) == noErr
-    }()
-
     private func replaceEncoder() throws {
-        let new = try Self.makeEncoder(mode, bitrate: bitrate, hevc: Self.usesHEVC)
+        let new = try Compressor(size: mode.size, fps: mode.fps, bitrate: bitrate)
         videoQueue.sync {
             closeEncoder()
             encoder = new
@@ -471,69 +438,5 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
-    private static func makeEncoder(_ mode: Mode, bitrate: Int, hevc: Bool) throws -> VTCompressionSession {
-        var created: VTCompressionSession?
-        let status = VTCompressionSessionCreate(
-            allocator: nil, width: mode.size.width, height: mode.size.height,
-            codecType: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
-            encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
-            outputCallback: nil, refcon: nil, compressionSessionOut: &created)
-        guard status == noErr, let encoder = created else { throw Failure("encoder error \(status)") }
-        let properties: [CFString: Any] = [
-            kVTCompressionPropertyKey_RealTime: true,
-            // Reordering would make the PC wait for later frames.
-            kVTCompressionPropertyKey_AllowFrameReordering: false,
-            kVTCompressionPropertyKey_ProfileLevel:
-                hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel,
-            kVTCompressionPropertyKey_ExpectedFrameRate: mode.fps,
-            // Nothing gets lost on the way, so these large frames are rarely needed.
-            kVTCompressionPropertyKey_MaxKeyFrameInterval: mode.fps * 10,
-        ]
-        let set = VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary)
-        guard set == noErr else { throw Failure("encoder setting error \(set)") }
-        setBitrate(bitrate, on: encoder)
-        return encoder
-    }
-
-    private func closeEncoder() {
-        if let encoder { VTCompressionSessionInvalidate(encoder) }
-        encoder = nil
-    }
-
-    /// Converts VideoToolbox output (length-prefixed units) to Annex B (start codes).
-    private static func frame(from sample: CMSampleBuffer) -> Frame? {
-        guard let format = CMSampleBufferGetFormatDescription(sample),
-              let block = CMSampleBufferGetDataBuffer(sample),
-              let units = try? block.dataBytes() else { return nil }
-        let startCode: [UInt8] = [0, 0, 0, 1]
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
-        let isKeyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
-
-        var out = Data(capacity: units.count + 256)
-        if isKeyframe {
-            let read = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC
-                ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex
-                : CMVideoFormatDescriptionGetH264ParameterSetAtIndex
-            var count = 0
-            _ = read(format, 0, nil, nil, &count, nil)
-            for i in 0..<count {
-                var pointer: UnsafePointer<UInt8>?
-                var size = 0
-                guard read(format, i, &pointer, &size, nil, nil) == noErr, let pointer else { return nil }
-                out.append(contentsOf: startCode)
-                out.append(pointer, count: size)
-            }
-        }
-        var i = units.startIndex
-        while i + 4 <= units.endIndex {
-            let length = units[i..<i + 4].reduce(0) { $0 << 8 | Int($1) }
-            i += 4
-            guard length <= units.endIndex - i else { return nil }
-            out.append(contentsOf: startCode)
-            out.append(units[i..<i + length])
-            i += length
-        }
-        let seconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-        return Frame(data: out, isKeyframe: isKeyframe, timestampUs: UInt64(max(0, seconds) * 1_000_000))
-    }
+    private func closeEncoder() { encoder = nil }
 }
