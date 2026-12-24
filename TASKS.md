@@ -130,8 +130,9 @@ Free for everyone, without ads, under the GPL-3.0. People install it from GitHub
 PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
 
 - [x] License, install scripts, guides, automatic checks and releases (written)
-- [ ] First run of both workflows on GitHub, then try each install on a clean PC and phone
-- [ ] You: make the repository public
+- [x] Both workflows run on GitHub; `install.sh` tried on clean Ubuntu and Arch, `iphone.sh` on an iPhone
+- [x] Repository is public, first release v0.1.0
+- [ ] Try `install.sh` on Fedora and openSUSE, and `PlugLens.apk` on a real phone
 
 - [x] Choose a name without "iPhone" (Apple's trademark): PlugLens
 - [ ] Check PlugLens for existing trademarks before paying for anything
