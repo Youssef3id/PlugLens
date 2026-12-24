@@ -20,7 +20,8 @@ Debian, Fedora, Arch and openSUSE.
 
 ## Install
 
-You need the PC app and the app for your phone.
+You need the PC app and the app for your phone. The PC app is for Linux only; there is no Windows or
+Mac version.
 
 ### 1. Linux PC
 
