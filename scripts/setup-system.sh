@@ -10,25 +10,25 @@ if command -v pacman >/dev/null; then
   for base in /usr/lib/modules/*/pkgbase; do
     [[ -e "$base" ]] && headers+=("$(<"$base")-headers")
   done
-  pacman -S --needed --noconfirm usbmuxd v4l2loopback-dkms "${headers[@]}" \
+  pacman -S --needed --noconfirm usbmuxd android-tools v4l2loopback-dkms "${headers[@]}" \
     gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugin-va
 elif command -v apt-get >/dev/null; then
   apt-get update
-  apt-get install -y usbmuxd v4l2loopback-dkms gstreamer1.0-plugins-base \
-    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+  apt-get install -y usbmuxd adb v4l2loopback-dkms gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-x
   apt-get install -y "linux-headers-$(uname -r)" ||
     echo "Install the headers for your kernel if the webcam does not appear."
 elif command -v dnf >/dev/null; then
-  if ! dnf install -y usbmuxd akmod-v4l2loopback gstreamer1-plugins-base \
+  if ! dnf install -y usbmuxd android-tools akmod-v4l2loopback gstreamer1-plugins-base \
     gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav; then
     echo "Fedora needs the RPM Fusion repositories for this: https://rpmfusion.org/Configuration" >&2
     exit 1
   fi
 elif command -v zypper >/dev/null; then
-  zypper --non-interactive install usbmuxd v4l2loopback-kmp-default gstreamer-plugins-base \
+  zypper --non-interactive install usbmuxd android-tools v4l2loopback-kmp-default gstreamer-plugins-base \
     gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-libav
 else
-  echo "Unknown system. Install usbmuxd, v4l2loopback and the GStreamer plugins" >&2
+  echo "Unknown system. Install usbmuxd, adb, v4l2loopback and the GStreamer plugins" >&2
   echo "(base, good, bad, libav) yourself, then run this again." >&2
   command -v usbmuxd >/dev/null && modinfo v4l2loopback >/dev/null 2>&1 || exit 1
 fi

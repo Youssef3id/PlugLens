@@ -15,8 +15,6 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 use webcam::Source;
 
-/// The Android app is not offered yet. True makes the PC look for Android phones on the cable.
-const ANDROID: bool = false;
 /// The names that `android/app/src/main/kotlin/dev/pluglens/app/Link.kt` listens on.
 const ANDROID_SCREEN: &str = "pluglens.screen";
 const ANDROID_CAMERA: &str = "pluglens.camera";
@@ -111,7 +109,7 @@ fn explain(e: &(dyn Error + 'static)) -> String {
     }
 }
 
-const NO_PHONE: &str = "no iPhone on the cable. Plug it in and unlock it, or connect by Wi-Fi.";
+const NO_PHONE: &str = "no phone on the cable. Plug it in and unlock it, or connect by Wi-Fi.";
 
 fn find_devices() -> Result<Vec<usb::Device>> {
     usb::devices(Path::new(usb::DEFAULT_SOCKET)).map_err(|e| match e.kind() {
@@ -125,7 +123,7 @@ fn list() -> Result<()> {
     let iphones = find_devices().unwrap_or_default();
     let androids = find_androids();
     if iphones.is_empty() && androids.is_empty() {
-        println!("no iPhone found");
+        println!("no phone found");
     }
     for d in iphones {
         println!("iPhone {}", d.udid);
@@ -185,9 +183,6 @@ fn tcp_link(addr: &str) -> Result<webcam::Link> {
 
 fn find_androids() -> Vec<adb::Phone> {
     static STARTED: Once = Once::new();
-    if !ANDROID {
-        return Vec::new();
-    }
     adb::phones(adb::DEFAULT_SERVER).unwrap_or_else(|_| {
         // Not everyone has it, and then there is nothing to say.
         STARTED.call_once(|| {

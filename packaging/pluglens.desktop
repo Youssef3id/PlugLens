@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=PlugLens
-Comment=Use the iPhone as a webcam, with preview and camera controls
+Comment=Use the phone as a webcam, with preview and camera controls
 Exec=pluglens
 Icon=pluglens
 Terminal=false
 Categories=AudioVideo;Video;
-Keywords=webcam;camera;iphone;
+Keywords=webcam;camera;iphone;android;
 StartupWMClass=pluglens

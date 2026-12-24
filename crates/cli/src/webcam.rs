@@ -286,7 +286,7 @@ fn placeholder(mode: &Mode) -> Result<gst::Buffer> {
     let caps = raw_caps(mode);
     let p = pipeline(&format!(
         "videotestsrc pattern=black num-buffers=1 \
-         ! textoverlay text=\"Open PlugLens on the iPhone\" font-desc=\"Sans 28\" \
+         ! textoverlay text=\"Open PlugLens on the phone\" font-desc=\"Sans 28\" \
              valignment=center halignment=center \
          ! videoconvert ! {caps} ! appsink name=sink sync=false"
     ))?;

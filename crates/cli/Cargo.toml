@@ -2,6 +2,7 @@
 name = "pluglens"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }

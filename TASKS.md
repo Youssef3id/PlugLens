@@ -16,6 +16,8 @@ Works today: webcam up to 4K60 by cable, Wi-Fi with a QR code, preview and contr
 | Test the iPhone link | `./target/release/pluglens probe` |
 | List connected iPhones | `./target/release/pluglens devices` |
 | Build and install the iPhone app (close the app on the phone first) | `bash scripts/xtool.sh dev run --usb` |
+| Build and install the Android app (USB debugging on) | `bash scripts/android.sh` |
+| Run the Android tests | `cd android && ./gradlew testDebugUnitTest lintDebug` |
 | Sign in to Apple again | `bash scripts/xtool.sh auth` |
 | Build the PC program | `~/.cargo/bin/cargo build --release` |
 | Run the PC tests | `~/.cargo/bin/cargo test --workspace` |
@@ -96,11 +98,9 @@ Done when:
 - [ ] Before release: add it to the privacy policy, help page and store texts
 - [ ] Microphone together with the app sound
 
-## Later: Android (hidden for now, iPhone only)
+## Android (Android 10 and up)
 
-The code stays in `android/`, but users see nothing of it. To bring it back, set `ANDROID` to true in
-`crates/cli/src/main.rs` and add Android to the README and the PC texts. Install by cable with
-`bash scripts/android.sh`; test with `cd android && ./gradlew testDebugUnitTest lintDebug`.
+Users install `PlugLens.apk` from the GitHub release. Wi-Fi needs nothing else; the cable needs USB debugging.
 
 - [x] Webcam with the controls of the PC, screen and sound, sound only, QR code, own page design
 - [x] PC: finds Android phones through `adb`; "Mirror window" with only the picture, for OBS
@@ -109,9 +109,7 @@ The code stays in `android/`, but users see nothing of it. To bring it back, set
       flashlight, HEVC, scanning the code, heat
 - [ ] Test on Android 10 and on 15 or newer
 - [ ] Record video on the phone, like the iPhone app
-- [ ] You: Google Play developer account ($25 once), and a signing key that you keep safe
-- [ ] Privacy policy and store texts for Android; declare the screen sharing service in Play
-- [ ] Ads and the purchase that removes them, together with the iPhone app
+- [ ] You: a signing key that you keep safe, see `docs/RELEASE.md`
 
 ## Milestone 5: microphone
 
@@ -126,14 +124,17 @@ The code stays in `android/`, but users see nothing of it. To bring it back, set
 - [ ] Background blur and colour filters (LUTs)
 - [x] Installer script with an app menu icon
 
-## Milestone 7: publish and earn
+## Milestone 7: publish as open source
 
-Free for everyone with every feature. Income: one ad when the app opens, and $4.99 once to
-remove ads. No subscriptions, and never an ad while the camera runs.
+Free for everyone, without ads, under the GPL-3.0. People install it from GitHub: one command on the
+PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
+
+- [x] License, install scripts, guides, automatic checks and releases (written)
+- [ ] First run of both workflows on GitHub, then try each install on a clean PC and phone
+- [ ] You: make the repository public
 
 - [x] Choose a name without "iPhone" (Apple's trademark): PlugLens
 - [ ] Check PlugLens for existing trademarks before paying for anything
-- [ ] Decide: is the Linux app open or closed source?
 - [ ] Record video on the phone, so the app is useful without a PC (written; test on the iPhone:
       sound, both cameras, 4K, turning the phone, saving to Photos, then the webcam again)
 - [x] Privacy manifest, encryption answer, iPhone only, icon catalogue
@@ -141,14 +142,12 @@ remove ads. No subscriptions, and never an ad while the camera runs.
 - [ ] Sign and upload that build (needs the developer account)
 - [x] Store texts and the steps to submit: `docs/store/README.md`
 - [ ] You: real screenshots for `scripts/store-screenshots.sh`, and a demo video for the reviewer
-- [ ] AUR and `.deb` packages, plus a one-command install script
+- [x] `.deb` package and a one-command install script
+- [ ] AUR package
 - [x] Publish `site/` (help and privacy policy): https://youssef3id.github.io/pluglens-site/
       After changing `site/`, copy it to the public repo `pluglens-site` too
 - [ ] Landing page: screenshots, demo video, PC install steps
-- [ ] Only with ads: tracking permission, consent for users in Europe, new privacy policy
-- [ ] You: join the Apple Developer Program (about $99 a year); an AdMob account only when adding ads
-- [ ] Ad on opening, limited to once every few hours; never when the PC is connected
-- [ ] $4.99 purchase that removes ads, with "Restore purchase"
+- [ ] Only for the App Store: join the Apple Developer Program (about $99 a year)
 - [ ] Later: Windows version
 
 ## If something goes wrong

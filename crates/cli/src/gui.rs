@@ -40,7 +40,7 @@ pub fn run(
             let _ = shared
                 .on_change
                 .set(Box::new(move || ctx.request_repaint()));
-            shared.lock().status = "Looking for the iPhone…".into();
+            shared.lock().status = "Looking for the phone…".into();
             let worker = shared.clone();
             let thread = std::thread::spawn(move || {
                 if let Err(e) = webcam::run(connect, &worker) {
@@ -251,8 +251,8 @@ impl Window {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label("1. Connect the iPhone and this PC to the same network.");
-                ui.label("2. Open PlugLens on the iPhone and tap Scan the QR code.");
+                ui.label("1. Connect the phone and this PC to the same network.");
+                ui.label("2. Open PlugLens on the phone and tap Scan the QR code.");
                 ui.label("3. Point it at this code:");
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new(&code).fit_to_exact_size(egui::vec2(300.0, 300.0)));
@@ -355,7 +355,7 @@ impl Window {
                 true if live.sound_only => ("Phone sound", Mark::Live),
                 true if live.screen => ("Phone screen", Mark::Live),
                 true => ("Live", Mark::Live),
-                false => ("Waiting for the iPhone", Mark::Quiet),
+                false => ("Waiting for the phone", Mark::Quiet),
             };
             style::pill(ui, text, mark);
             if live.on && !live.sound_only {
@@ -421,7 +421,7 @@ impl Window {
         if live.sound_only {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
-                ui.label(RichText::new("Sound from your iPhone").size(26.0).strong());
+                ui.label(RichText::new("Sound from your phone").size(26.0).strong());
                 ui.add_space(6.0);
                 let text = match (self.store.current.sound, live.sound) {
                     (false, _) => "The sound is turned off on this computer.",
@@ -459,11 +459,11 @@ impl Window {
     fn welcome(&mut self, ui: &mut egui::Ui, live: &Live) {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 170.0).max(0.0));
-            ui.label(RichText::new("Connect your iPhone").size(26.0).strong());
+            ui.label(RichText::new("Connect your phone").size(26.0).strong());
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "On the iPhone, open PlugLens and tap Webcam or Share screen or sound. Connect with:",
+                    "On the phone, open PlugLens and tap Webcam or Share screen or sound. Connect with:",
                 )
                 .color(style::dim(ui)),
             );
@@ -473,7 +473,7 @@ impl Window {
                     ui.label(RichText::new("USB cable").strong());
                     ui.label(
                         RichText::new(
-                            "Best quality, up to 4K 60. Plug it in and unlock the iPhone.",
+                            "Best quality, up to 4K 60. Plug it in and unlock the phone. An Android phone also needs USB debugging.",
                         )
                         .color(style::dim(ui)),
                     );
@@ -535,7 +535,7 @@ impl Window {
                     (Tab::Camera, Some(info)) => camera_tab(ui, s, info),
                     (Tab::Camera, None) => {
                         ui.label(
-                            RichText::new("These controls appear when the iPhone is connected.")
+                            RichText::new("These controls appear when the phone is connected.")
                                 .color(style::dim(ui)),
                         );
                     }

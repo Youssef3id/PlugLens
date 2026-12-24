@@ -26,6 +26,7 @@ podman run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" -v pluglens-target:/targe
   install -Dm644 assets/pluglens.svg "$root/usr/share/icons/hicolor/scalable/apps/pluglens.svg"
   install -Dm644 assets/pluglens-256.png "$root/usr/share/icons/hicolor/256x256/apps/pluglens.png"
   install -Dm755 scripts/setup-system.sh "$root/usr/share/pluglens/setup-system.sh"
+  install -Dm644 LICENSE "$root/usr/share/licenses/pluglens/LICENSE"
   tar -C "$root" --owner=0 --group=0 -czf "/dist/pluglens-$VERSION-linux-x86_64.tar.gz" usr
 
   install -d "$root/etc/modprobe.d" "$root/etc/modules-load.d" "$root/DEBIAN"
@@ -40,8 +41,9 @@ Architecture: amd64
 Maintainer: PlugLens <noreply@pluglens.invalid>
 Section: video
 Priority: optional
-Depends: libc6 (>= 2.35), libgstreamer1.0-0 (>= 1.20), libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, usbmuxd, v4l2loopback-dkms, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6
-Description: Use an iPhone as a high-quality webcam
+Depends: libc6 (>= 2.35), libgstreamer1.0-0 (>= 1.20), libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-x, usbmuxd, v4l2loopback-dkms, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxi6
+Recommends: adb
+Description: Use an iPhone or Android phone as a high-quality webcam
  Up to 4K at 60 fps by USB cable or encrypted Wi-Fi, with a live preview
  and full control of the camera from the PC.
 CONTROL

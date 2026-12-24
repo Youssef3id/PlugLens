@@ -1,0 +1,59 @@
+# Makes a release with everything that people install: push a tag such as v1.0.0.
+# Started by hand it builds the same files, but publishes nothing.
+# Needs two secrets for the Android signature; see docs/RELEASE.md.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash packaging/build.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: linux, path: dist, if-no-files-found: error }
+  release:
+    needs: [check, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: in }
+      - name: Sign the Android app
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEY_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [[ -n "$KEYSTORE" ]] || { echo "::error::ANDROID_KEYSTORE is missing, see docs/RELEASE.md"; exit 1; }
+          trap 'rm -f "$RUNNER_TEMP/key.jks"' EXIT
+          (umask 077; base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/key.jks")
+          mkdir out
+          signer="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          "$signer" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass env:KEY_PASS \
+            --out out/PlugLens.apk in/apk-unsigned/app-release-unsigned.apk
+          "$signer" verify out/PlugLens.apk
+          rm -f out/*.idsig
+      - name: Collect the files
+        run: |
+          # Names without a version, so that links to the newest release keep working.
+          mv in/linux/pluglens_*_amd64.deb out/pluglens_amd64.deb
+          mv in/linux/pluglens-*-linux-x86_64.tar.gz out/pluglens-linux-x86_64.tar.gz
+          mv in/ipa/PlugLens.ipa out/
+          cp scripts/install.sh scripts/iphone.sh out/
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with: { name: release, path: out }
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "PlugLens $GITHUB_REF_NAME" --generate-notes --verify-tag
