@@ -8,6 +8,7 @@ use gstreamer_app as gst_app;
 use pluglens_protocol::{
     FLAG_ACKS, FLAG_H264, FLAG_KEYFRAME, FLAG_SCREEN, FLAG_SOUND, Kind, Packet, TURN_SHIFT,
 };
+use pluglens_usb::apple::Missing;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const DEVICE: &str = "/dev/video10";
+/// On Windows, OBS takes the picture from our mirror window and is the webcam.
+pub const HAS_WEBCAM: bool = cfg!(not(windows));
 const RETRY: Duration = Duration::from_millis(500);
 
 const PREVIEW_SIZE: [usize; 2] = [960, 540];
@@ -31,6 +34,8 @@ pub struct State {
     pub info: Option<Info>,
     pub streaming: bool,
     pub status: String,
+    /// An iPhone is plugged in, but Windows cannot reach it.
+    pub missing: Option<Missing>,
     pub fps: f64,
     pub mbit: f64,
     /// The phone shares its screen instead of a camera.
@@ -230,6 +235,8 @@ impl Player {
         } else if gst::ElementFactory::find("pulsesink").is_some() {
             // Its usual 200 ms would make the sound late.
             "pulsesink buffer-time=40000 latency-time=10000"
+        } else if gst::ElementFactory::find("wasapi2sink").is_some() {
+            "wasapi2sink low-latency=true"
         } else {
             "autoaudiosink"
         };
@@ -340,6 +347,8 @@ impl Codec {
         let codec = self.name();
         [
             format!("nv{codec}dec max-display-delay=0"),
+            // Any graphics card on Windows.
+            format!("d3d11{codec}dec"),
             format!("va{codec}dec"),
             format!("vaapi{codec}dec"),
             // Decoding several frames at once would add delay.
@@ -372,7 +381,11 @@ fn decoder(
     let decode = codec
         .decoders()
         .nth(codec.failed().load(Ordering::Relaxed))
-        .ok_or("no video decoder works on this PC. Run scripts/setup-system.sh to install one.")?;
+        .ok_or(if cfg!(windows) {
+            "no video decoder works on this PC. Install PlugLens again."
+        } else {
+            "no video decoder works on this PC. Run scripts/setup-system.sh to install one."
+        })?;
     let mut output = "appsink name=sink sync=false max-buffers=1 drop=true".to_owned();
     let has_window = shared.on_change.get().is_some();
     if has_window {
@@ -385,8 +398,8 @@ fn decoder(
         );
     }
     let mut finish = format!("videoscale add-borders=true ! videoconvert ! {caps} ! {output}");
-    if screen && has_window {
-        // The window shows every pixel the phone sends, because a screen is full of small text. Fitting it to the webcam, which can be 4K,
+    if (screen || !HAS_WEBCAM) && has_window {
+        // Without a webcam of our own, OBS needs every pixel from the window too. The window shows every pixel the phone sends, because a screen is full of small text. Fitting it to the webcam, which can be 4K,
         // takes longer, so that happens on the side.
         finish = format!(
             "tee name=t t. ! queue leaky=downstream max-size-buffers=1 \
@@ -487,8 +500,9 @@ impl Drop for Release<'_> {
 
 /// Two programs writing to one webcam would mix their pictures.
 fn lock() -> Result<std::fs::File> {
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
-    let file = std::fs::File::create(std::path::Path::new(&folder).join("pluglens.lock"))?;
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let file = std::fs::File::create(folder.join("pluglens.lock"))?;
     file.try_lock()
         .map_err(|_| "PlugLens is already running on this PC. Close the other one first.")?;
     Ok(file)
@@ -753,6 +767,7 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
     gst::init()?;
     let real = !shared.lock().no_webcam;
     let _lock = real.then(lock).transpose()?;
+    let real = real && HAS_WEBCAM;
     let sink = if real {
         format!("v4l2sink device={DEVICE}")
     } else {
@@ -794,7 +809,9 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
             }
         };
         let ((w, h), fps) = (mode.size(), mode.fps);
-        println!("webcam \"{name}\" is ready at {w}x{h}, {fps} fps. Press Ctrl+C to stop.");
+        if real {
+            println!("webcam \"{name}\" is ready at {w}x{h}, {fps} fps. Press Ctrl+C to stop.");
+        }
         let current = || {
             let s = shared.lock();
             !s.quit && s.settings.mode() == mode
@@ -803,6 +820,7 @@ pub fn run(connect: impl Fn() -> Result<Link>, shared: &Arc<Shared>) -> Result<(
             let began = Instant::now();
             let result = connect().and_then(|link| stream(link, &webcam, &output.0, &mode, shared));
             if let Err(e) = result {
+                shared.lock().missing = e.downcast_ref().copied();
                 report(explain(&*e), began.elapsed() > Duration::from_secs(10));
             }
             if let Err(e) = check(&output.0) {

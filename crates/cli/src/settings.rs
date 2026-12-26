@@ -208,6 +208,10 @@ impl Store {
     }
 
     fn path() -> Option<PathBuf> {
+        if cfg!(windows) {
+            let base = PathBuf::from(std::env::var_os("APPDATA")?);
+            return Some(base.join("PlugLens").join("settings.json"));
+        }
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())

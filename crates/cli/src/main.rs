@@ -1,3 +1,6 @@
+// Without this, Windows opens a black console window next to ours.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod gui;
 mod settings;
 mod style;
@@ -5,11 +8,10 @@ mod webcam;
 mod wifi;
 
 use pluglens_protocol::{DEVICE_PORT, Kind, Packet, SCREEN_PORT};
-use pluglens_usb::{self as usb, adb};
+use pluglens_usb::{self as usb, adb, apple};
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Once;
 use std::time::{Duration, Instant};
@@ -40,6 +42,8 @@ const USAGE: &str = "usage:
   pluglens fake-phone ADDR --sound  same, sharing only its sound";
 
 fn main() {
+    #[cfg(windows)]
+    windows::use_the_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
@@ -95,7 +99,38 @@ fn main() {
     };
     if let Err(e) = result {
         eprintln!("error: {}", explain(&*e));
+        #[cfg(windows)]
+        if args.is_empty() {
+            windows::show_error(&explain(&*e));
+        }
         std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    /// Lets `pluglens devices` and the others print in the terminal they were started from.
+    pub fn use_the_terminal() {
+        // SAFETY: it has no conditions, and failing only means that there is no terminal.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+
+    /// For someone who opened the app from the menu and would see nothing at all.
+    pub fn show_error(text: &str) {
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let title = windows_sys::w!("PlugLens");
+        // SAFETY: both texts end with a zero and outlive the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title,
+                MB_OK | MB_ICONERROR,
+            )
+        };
     }
 }
 
@@ -112,17 +147,32 @@ fn explain(e: &(dyn Error + 'static)) -> String {
 const NO_PHONE: &str = "no phone on the cable. Plug it in and unlock it, or connect by Wi-Fi.";
 
 fn find_devices() -> Result<Vec<usb::Device>> {
-    usb::devices(Path::new(usb::DEFAULT_SOCKET)).map_err(|e| match e.kind() {
+    let found = usb::devices(usb::default_address());
+    if found.as_ref().map_or(true, Vec::is_empty)
+        && let Some(missing) = apple::missing(found.is_ok())
+    {
+        return Err(missing.into());
+    }
+    found.map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => NO_PHONE.into(),
+        // Windows only: nothing listens there.
+        ErrorKind::TimedOut if cfg!(windows) => NO_PHONE.into(),
         _ => e.into(),
     })
 }
 
 fn list() -> Result<()> {
     // Each kind of phone needs its own service, and many people have only one of them.
-    let iphones = find_devices().unwrap_or_default();
+    let mut missing = false;
+    let iphones = find_devices().unwrap_or_else(|e| {
+        missing = e.is::<apple::Missing>();
+        if missing {
+            println!("{e}. Get the driver: {}", apple::DRIVER_URL);
+        }
+        Vec::new()
+    });
     let androids = find_androids();
-    if iphones.is_empty() && androids.is_empty() {
+    if iphones.is_empty() && androids.is_empty() && !missing {
         println!("no phone found");
     }
     for d in iphones {
@@ -189,6 +239,14 @@ fn find_androids() -> Vec<adb::Phone> {
             let mut command = std::process::Command::new("adb");
             command.arg("start-server");
             command.stdout(Stdio::null()).stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::os::windows::process::CommandExt::creation_flags(
+                    &mut command,
+                    CREATE_NO_WINDOW,
+                );
+            }
             if let Ok(mut child) = command.spawn() {
                 std::thread::spawn(move || child.wait());
             }
@@ -219,9 +277,9 @@ fn connect_android() -> Result<Option<TcpStream>> {
     Ok(Some(stream))
 }
 
-fn connect_iphone() -> Result<std::os::unix::net::UnixStream> {
+fn connect_iphone() -> Result<usb::Stream> {
     let device = find_devices()?.into_iter().next().ok_or(NO_PHONE)?;
-    let connect = |port| usb::connect(Path::new(usb::DEFAULT_SOCKET), &device, port);
+    let connect = |port| usb::connect(usb::default_address(), &device, port);
     // Closed unless the phone is sharing its screen, and then the camera is off.
     let stream = connect(SCREEN_PORT).or_else(|_| connect(DEVICE_PORT))?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;

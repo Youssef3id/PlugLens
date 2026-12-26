@@ -16,7 +16,7 @@ pub struct Phone {
 }
 
 fn open(server: SocketAddr) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect_timeout(&server, TIMEOUT)?;
+    let stream = TcpStream::connect_timeout(&server, crate::DIAL_TIMEOUT)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     Ok(stream)

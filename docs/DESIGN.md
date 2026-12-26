@@ -80,6 +80,17 @@ crates/cli        the program: webcam.rs (decode, output, reconnect), gui.rs, se
 ios/              Swift app
 ```
 
+### Windows
+
+The same program, with these differences:
+
+- Apple's service listens on `127.0.0.1:27015` and speaks the `usbmuxd` protocol. Windows does not come
+  with it, so when an iPhone is plugged in but not reachable, `crates/usb/src/apple.rs` finds out why
+  and the window offers Apple's installer.
+- There is no virtual webcam yet. OBS captures the mirror window, so the preview has every pixel.
+  Windows 10 needs a DirectShow camera for this; the newer system call exists only in Windows 11.
+- `packaging/windows.sh` puts the parts of GStreamer that we use next to the program.
+
 ## Risks
 
 - **iOS stops the camera in the background.** The app must stay open; it will have a

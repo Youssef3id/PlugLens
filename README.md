@@ -20,8 +20,8 @@ Debian, Fedora, Arch and openSUSE.
 
 ## Install
 
-You need the PC app and the app for your phone. The PC app is for Linux only; there is no Windows or
-Mac version.
+You need the PC app and the app for your phone. The PC app is for Linux; a first version for
+Windows 10 and 11 is [being tested](#windows-early-version). There is no Mac version.
 
 ### 1. Linux PC
 
@@ -34,6 +34,18 @@ curl -fsSL https://github.com/Youssef3id/PlugLens/releases/latest/download/insta
 
 It installs the app, the video libraries and the virtual webcam, and allows PlugLens through the
 firewall on home networks. Restart the PC if it asks. Run it again to update.
+
+### Windows (early version)
+
+1. Install `PlugLens-Setup.exe` and open PlugLens. Windows may warn about an unknown publisher, because
+   the installer is not signed.
+2. **iPhone by cable:** Windows needs Apple's driver, which comes with
+   [iTunes from Apple](https://www.apple.com/itunes/download/win64). PlugLens tells you if it is missing.
+3. **As a webcam:** Windows has no PlugLens Camera yet. Install [OBS](https://obsproject.com), capture the
+   window **PlugLens Mirror** and click *Start Virtual Camera*.
+
+An Android phone connects by Wi-Fi; the cable works only if `adb` is installed. The iPhone app still has
+to be installed from Linux or a Mac.
 
 ### 2a. Android phone (Android 10 or newer)
 

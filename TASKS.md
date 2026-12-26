@@ -149,7 +149,11 @@ PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
       After changing `site/`, copy it to the public repo `pluglens-site` too
 - [ ] Landing page: screenshots, demo video, PC install steps
 - [ ] Only for the App Store: join the Apple Developer Program (about $99 a year)
-- [ ] Later: Windows version
+- [x] Windows 10: the app, the iPhone cable, Wi-Fi, an installer, and help with Apple's driver.
+      OBS makes the webcam from the mirror window. Tested under Wine only so far
+- [ ] You: try it on a real Windows 10 PC with the iPhone on the cable and by Wi-Fi
+- [ ] Windows: a webcam of our own (DirectShow), so that OBS is not needed
+- [ ] Windows: bring `adb`, for Android phones on the cable
 
 ## If something goes wrong
 

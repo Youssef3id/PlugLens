@@ -1,9 +1,31 @@
-use pluglens_usb::{Device, connect, devices};
+use pluglens_usb::{Device, Stream, connect, devices};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
 
-fn read_request(s: &mut UnixStream) -> plist::Dictionary {
+#[cfg(unix)]
+type Place = std::path::PathBuf;
+#[cfg(windows)]
+type Place = std::net::SocketAddr;
+
+#[cfg(unix)]
+fn listen(name: &str) -> (Place, std::os::unix::net::UnixListener) {
+    let path = std::env::temp_dir().join(format!("pluglens-{}-{name}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    (path, listener)
+}
+
+#[cfg(windows)]
+fn listen(_name: &str) -> (Place, std::net::TcpListener) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    (listener.local_addr().unwrap(), listener)
+}
+
+fn clean_up(_place: Place) {
+    #[cfg(unix)]
+    std::fs::remove_file(_place).unwrap();
+}
+
+fn read_request(s: &mut Stream) -> plist::Dictionary {
     let mut h = [0u8; 16];
     s.read_exact(&mut h).unwrap();
     let mut body = vec![0; u32::from_le_bytes(h[..4].try_into().unwrap()) as usize - 16];
@@ -11,7 +33,7 @@ fn read_request(s: &mut UnixStream) -> plist::Dictionary {
     plist::from_bytes(&body).unwrap()
 }
 
-fn reply(s: &mut UnixStream, inner: &str) {
+fn reply(s: &mut Stream, inner: &str) {
     let body =
         format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>{inner}</dict></plist>");
     for f in [16 + body.len() as u32, 1, 8, 1] {
@@ -25,10 +47,8 @@ fn serve(
     name: &str,
     inner: &'static str,
     echo: bool,
-) -> (PathBuf, std::thread::JoinHandle<plist::Dictionary>) {
-    let path = std::env::temp_dir().join(format!("pluglens-{}-{name}.sock", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).unwrap();
+) -> (Place, std::thread::JoinHandle<plist::Dictionary>) {
+    let (path, listener) = listen(name);
     let handle = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
         let req = read_request(&mut s);
@@ -62,7 +82,7 @@ fn lists_only_usb_devices() {
         }]
     );
     h.join().unwrap();
-    std::fs::remove_file(path).unwrap();
+    clean_up(path);
 }
 
 #[test]
@@ -88,7 +108,7 @@ fn connect_sends_swapped_port_and_becomes_a_tunnel() {
         Some(0x771E)
     );
     assert_eq!(req.get("DeviceID").unwrap().as_unsigned_integer(), Some(7));
-    std::fs::remove_file(path).unwrap();
+    clean_up(path);
 }
 
 #[test]
@@ -105,5 +125,5 @@ fn closed_app_is_connection_refused() {
     .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
     h.join().unwrap();
-    std::fs::remove_file(path).unwrap();
+    clean_up(path);
 }

@@ -13,7 +13,6 @@ use rustls::{ServerConfig, ServerConnection};
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -49,11 +48,12 @@ impl Identity {
         std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
         let temporary = path.with_extension("tmp");
         let _ = std::fs::remove_file(&temporary);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // On Windows the folder already keeps other people out.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temporary)?;
         file.write_all(&serde_json::to_vec(self)?)?;
         std::fs::rename(temporary, path)?;
         Ok(())
@@ -73,8 +73,12 @@ impl Identity {
     fn code(&self, host: Ipv4Addr, port: u16) -> Result<String> {
         let certificate = BASE64.decode(&self.certificate)?;
         let hash = ring::digest::digest(&ring::digest::SHA256, &certificate);
-        let name: String = std::fs::read_to_string("/etc/hostname")
-            .unwrap_or_default()
+        let name = if cfg!(windows) {
+            std::env::var("COMPUTERNAME").unwrap_or_default()
+        } else {
+            std::fs::read_to_string("/etc/hostname").unwrap_or_default()
+        };
+        let name: String = name
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
             .take(30)
