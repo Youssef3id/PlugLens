@@ -251,6 +251,12 @@ impl Window {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(340.0);
+                style::switch(ui, "Allow Wi-Fi connections", &mut self.store.wifi);
+                if !self.store.wifi {
+                    ui.weak("Wi-Fi is off. Only a phone on the cable can connect.");
+                    return;
+                }
+                ui.separator();
                 ui.label("1. Connect the phone and this PC to the same network.");
                 ui.label("2. Open PlugLens on the phone and tap Scan the QR code.");
                 ui.label("3. Point it at this code:");
@@ -276,7 +282,6 @@ impl Window {
                     });
                 }
                 ui.separator();
-                style::switch(ui, "Allow Wi-Fi connections", &mut self.store.wifi);
                 renew = ui
                     .button("Make a new code")
                     .on_hover_text("Phones that scanned the old code must scan again")
@@ -402,7 +407,8 @@ impl Window {
                     self.toggle_mirror();
                 }
                 if self.wifi.is_some() && ui.button("Wi-Fi").clicked() {
-                    self.open_wifi(ui.ctx());
+                    // Only a look: the user may have turned Wi-Fi off on purpose.
+                    self.show_code(ui.ctx());
                 }
             });
         });
@@ -411,6 +417,7 @@ impl Window {
         }
     }
 
+    /// For someone who asks to connect by Wi-Fi, so it also turns Wi-Fi on.
     fn open_wifi(&mut self, ctx: &egui::Context) {
         self.store.wifi = true;
         self.show_code(ctx);
