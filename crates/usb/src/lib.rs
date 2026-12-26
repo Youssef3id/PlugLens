@@ -1,15 +1,52 @@
 //! Minimal blocking client for `usbmuxd`, the daemon that tunnels TCP to an iPhone over USB.
-//! `adb` does the same for Android phones.
+//! Apple's service on Windows speaks the same language. `adb` does the same for Android phones.
 
 pub mod adb;
+pub mod apple;
 
 use plist::{Dictionary, Value};
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::Duration;
 
-pub const DEFAULT_SOCKET: &str = "/var/run/usbmuxd";
+#[cfg(unix)]
+mod place {
+    pub type Address = std::path::Path;
+    pub type Stream = std::os::unix::net::UnixStream;
+
+    pub fn default_address() -> &'static Address {
+        Address::new("/var/run/usbmuxd")
+    }
+
+    pub fn dial(address: &Address) -> std::io::Result<Stream> {
+        Stream::connect(address)
+    }
+}
+
+#[cfg(windows)]
+mod place {
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+    pub type Address = SocketAddr;
+    pub type Stream = TcpStream;
+
+    pub fn default_address() -> &'static Address {
+        const APPLE: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 27015);
+        &APPLE
+    }
+
+    pub fn dial(address: &Address) -> std::io::Result<Stream> {
+        // Windows tries a closed port for two seconds before it gives up.
+        let stream = TcpStream::connect_timeout(address, super::DIAL_TIMEOUT)?;
+        stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+}
+
+use place::dial;
+pub use place::{Address, Stream, default_address};
+
+/// For services on this computer, which answer at once or not at all.
+pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -23,11 +60,7 @@ fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
 }
 
-fn request(
-    stream: &mut UnixStream,
-    message: &str,
-    extra: &[(&str, u64)],
-) -> io::Result<Dictionary> {
+fn request(stream: &mut Stream, message: &str, extra: &[(&str, u64)]) -> io::Result<Dictionary> {
     let mut d = Dictionary::new();
     d.insert("MessageType".into(), message.into());
     d.insert("ClientVersionString".into(), "pluglens".into());
@@ -60,14 +93,14 @@ fn request(
     plist::from_bytes::<Dictionary>(&body).map_err(|e| invalid(e.to_string()))
 }
 
-fn open(socket: &Path) -> io::Result<UnixStream> {
-    let stream = UnixStream::connect(socket)?;
+fn open(socket: &Address) -> io::Result<Stream> {
+    let stream = dial(socket)?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
     Ok(stream)
 }
 
 /// Lists iPhones attached by USB cable (network-paired devices are skipped).
-pub fn devices(socket: &Path) -> io::Result<Vec<Device>> {
+pub fn devices(socket: &Address) -> io::Result<Vec<Device>> {
     let reply = request(&mut open(socket)?, "ListDevices", &[])?;
     let list = reply
         .get("DeviceList")
@@ -89,7 +122,7 @@ pub fn devices(socket: &Path) -> io::Result<Vec<Device>> {
 }
 
 /// Opens a TCP connection to `port` on the phone's loopback interface.
-pub fn connect(socket: &Path, device: &Device, port: u16) -> io::Result<UnixStream> {
+pub fn connect(socket: &Address, device: &Device, port: u16) -> io::Result<Stream> {
     let mut stream = open(socket)?;
     // usbmuxd expects the port in network byte order.
     let args = [

@@ -16,6 +16,10 @@ cargo test --workspace
 No phone at hand? `pluglens fake-phone 127.0.0.1:7801` acts as one, and
 `pluglens --tcp 127.0.0.1:7801 --no-webcam` connects to it.
 
+**Windows:** install Rust and both GStreamer packages (runtime and development, MSVC x86_64), set
+`PKG_CONFIG_PATH` to its `lib\pkgconfig` and add its `bin` to `PATH`, then `cargo build`.
+`packaging/windows.sh` makes the installer.
+
 **Android** (needs the Android SDK and Java 17 or newer):
 
 ```

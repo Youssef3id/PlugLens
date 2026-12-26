@@ -6,6 +6,7 @@ use crate::webcam::{self, Link, Shared};
 use crate::wifi::{self, Wifi};
 use crate::{Result, explain};
 use eframe::egui::{self, RichText, Slider};
+use pluglens_usb::apple::{self, Missing};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,9 +24,13 @@ pub fn run(
         wifi.enable(store.wifi);
     }
     shared.lock().no_webcam = no_webcam;
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/pluglens-256.png"))
+            .expect("our own icon is a good picture");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("pluglens")
+            .with_icon(icon)
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([760.0, 460.0]),
         ..Default::default()
@@ -105,14 +110,33 @@ struct Window {
 const MIRROR_TITLE: &str = "PlugLens Mirror";
 const MIRROR_HINT: &str = "Only the phone's picture, without buttons. In OBS, choose the window \
      \"PlugLens Mirror\". Do not minimize the main window meanwhile.";
+/// For Windows, where PlugLens has no webcam of its own yet.
+const WEBCAM_HINT: &str = "1. Open the mirror window.\n\
+     2. In OBS, add a Window Capture of \"PlugLens Mirror\" and set its capture method to \
+     \"Windows 10 (1903 and up)\".\n\
+     3. Click Start Virtual Camera in OBS, and choose \"OBS Virtual Camera\" in your video app.\n\
+     Do not minimize either PlugLens window meanwhile.";
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let (info, status, streaming, screen, sound, sound_only, pixels, fps, mbit, preview) = {
+        let (
+            info,
+            status,
+            missing,
+            streaming,
+            screen,
+            sound,
+            sound_only,
+            pixels,
+            fps,
+            mbit,
+            preview,
+        ) = {
             let mut s = self.shared.lock();
             (
                 s.info.clone(),
                 s.status.clone(),
+                s.missing,
                 s.streaming,
                 s.screen,
                 s.sound,
@@ -148,6 +172,7 @@ impl eframe::App for Window {
             sound_only,
             pixels,
             status,
+            missing,
             fps,
             mbit,
             info,
@@ -270,6 +295,9 @@ impl Window {
                     style::problem(ui, &problem);
                 }
                 ui.weak("Do not share this code: it lets a phone connect to this PC.");
+                if cfg!(windows) {
+                    ui.weak("If Windows asks about the firewall, allow PlugLens on this network.");
+                }
                 if firewall_is_on() {
                     ui.separator();
                     ui.label("Not connecting? Allow it in the firewall once:");
@@ -465,7 +493,8 @@ impl Window {
 
     fn welcome(&mut self, ui: &mut egui::Ui, live: &Live) {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 170.0).max(0.0));
+            let half = if live.missing.is_some() { 280.0 } else { 170.0 };
+            ui.add_space((ui.available_height() / 2.0 - half).max(0.0));
             ui.label(RichText::new("Connect your phone").size(26.0).strong());
             ui.add_space(6.0);
             ui.label(
@@ -476,6 +505,9 @@ impl Window {
             );
             ui.add_space(18.0);
             ui.allocate_ui(egui::vec2(400.0, 0.0), |ui| {
+                if let Some(missing) = live.missing {
+                    driver_card(ui, missing);
+                }
                 style::card(ui, |ui| {
                     ui.label(RichText::new("USB cable").strong());
                     ui.label(
@@ -508,19 +540,7 @@ impl Window {
         if live.screen {
             screen_controls(ui, &mut self.store.current, live);
             if !live.sound_only {
-                style::card(ui, |ui| {
-                    style::title(ui, "Record in OBS");
-                    ui.label(RichText::new(MIRROR_HINT).color(style::dim(ui)));
-                    ui.add_space(8.0);
-                    let text = if self.mirror {
-                        "Close mirror window"
-                    } else {
-                        "Open mirror window"
-                    };
-                    if style::main_button(ui, text).clicked() {
-                        self.toggle_mirror();
-                    }
-                });
+                self.obs_card(ui, "Record in OBS", MIRROR_HINT);
             }
             return;
         }
@@ -537,6 +557,9 @@ impl Window {
             .show(ui, |ui| {
                 // Room for the scroll bar.
                 ui.set_max_width(ui.available_width() - 8.0);
+                if !webcam::HAS_WEBCAM && self.tab == Tab::Camera && live.on {
+                    self.obs_card(ui, "Use as a webcam", WEBCAM_HINT);
+                }
                 let s = &mut self.store.current;
                 match (self.tab, info) {
                     (Tab::Camera, Some(info)) => camera_tab(ui, s, info),
@@ -550,6 +573,22 @@ impl Window {
                     (Tab::Presets, _) => self.presets_tab(ui),
                 }
             });
+    }
+
+    fn obs_card(&mut self, ui: &mut egui::Ui, title: &str, hint: &str) {
+        style::card(ui, |ui| {
+            style::title(ui, title);
+            ui.label(RichText::new(hint).color(style::dim(ui)));
+            ui.add_space(8.0);
+            let text = if self.mirror {
+                "Close mirror window"
+            } else {
+                "Open mirror window"
+            };
+            if style::main_button(ui, text).clicked() {
+                self.toggle_mirror();
+            }
+        });
     }
 
     fn presets_tab(&mut self, ui: &mut egui::Ui) {
@@ -610,6 +649,7 @@ struct Live {
     /// Size of a shared screen.
     pixels: Option<(i32, i32)>,
     status: String,
+    missing: Option<Missing>,
     fps: f64,
     mbit: f64,
     info: Option<Info>,
@@ -620,6 +660,46 @@ enum Tab {
     Camera,
     Picture,
     Presets,
+}
+
+/// What to do about an iPhone that is plugged in but does not connect.
+fn driver_card(ui: &mut egui::Ui, missing: Missing) {
+    let (title, text, button) = match missing {
+        Missing::Driver => (
+            "Your iPhone needs Apple's driver",
+            "The iPhone is plugged in, but Windows cannot talk to it yet. The driver comes with \
+             iTunes from Apple:\n\
+             1. Download iTunes and install it. You do not have to open it.\n\
+             2. Unplug the iPhone and plug it in again.\n\
+             3. Unlock it and tap Trust.",
+            "Download the driver from Apple",
+        ),
+        Missing::Service => (
+            "Apple's driver is not running",
+            "The driver is installed, but it does not answer. Restart the PC. If that does not \
+             help, install iTunes from Apple again.",
+            "Download iTunes from Apple",
+        ),
+        Missing::Trust => (
+            "Unlock your iPhone and tap Trust",
+            "The iPhone is plugged in, but does not let this PC in yet. No question on the phone? \
+             Unplug it and plug it in again. If that does not help, install the driver again.",
+            "Download the driver from Apple",
+        ),
+    };
+    style::card(ui, |ui| {
+        ui.label(RichText::new(title).strong());
+        ui.label(RichText::new(text).color(style::dim(ui)));
+        ui.add_space(8.0);
+        let clicked = if missing == Missing::Driver {
+            style::main_button(ui, button).clicked()
+        } else {
+            ui.button(button).clicked()
+        };
+        if clicked {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(apple::DRIVER_URL));
+        }
+    });
 }
 
 /// Its rules need root to read, so this only tells whether there may be a block.

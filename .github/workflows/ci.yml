@@ -25,6 +25,43 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    env:
+      GST_VERSION: 1.26.10
+      GSTREAMER: /c/gstreamer/1.0/msvc_x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GStreamer
+        run: |
+          cd "$RUNNER_TEMP"
+          for name in gstreamer-1.0-msvc-x86_64 gstreamer-1.0-devel-msvc-x86_64; do
+            file="$name-$GST_VERSION.msi"
+            url="https://gstreamer.freedesktop.org/data/pkg/windows/$GST_VERSION/msvc/$file"
+            # Their server often breaks off large downloads.
+            for _ in {1..20}; do curl -fsSL --http1.1 -C - -O "$url" && break; sleep 5; done
+            curl -fsSL --retry 5 --retry-all-errors "$url.sha256sum" | sha256sum -c -
+            MSYS2_ARG_CONV_EXCL='*' msiexec /i "$file" /qn 'INSTALLDIR=C:\gstreamer' ADDLOCAL=ALL
+          done
+          ls "$GSTREAMER/bin/gstreamer-1.0-0.dll" "$GSTREAMER/lib/pkgconfig/gstreamer-1.0.pc"
+          cygpath -w "$GSTREAMER/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$(cygpath -w "$GSTREAMER/lib/pkgconfig")" >> "$GITHUB_ENV"
+      - run: |
+          rustup toolchain install stable --profile minimal -c clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Build the installer
+        run: |
+          export PATH="$PATH:/c/Program Files (x86)/NSIS"
+          command -v makensis || choco install nsis -y --no-progress
+          CRT="$(ls -d "/c/Program Files/Microsoft Visual Studio/2022"/*/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT | tail -1)"
+          CRT="$CRT" bash packaging/windows.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: dist/PlugLens-Setup.exe, if-no-files-found: error }
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 pluglens-protocol = { path = "crates/protocol" }
 pluglens-usb = { path = "crates/usb" }
+windows-sys = "0.61.2"
 
 [profile.release]
 lto = "thin"

@@ -18,5 +18,11 @@ rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 qrcode = { version = "0.15.0", default-features = false }
 ring = "0.17.14"
 base64 = "0.23.1"
-# Not used directly: turns on copy and paste, which eframe leaves out here.
-egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
+# Not used directly: turns on copy and paste and opening web pages, which eframe leaves out here.
+egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard", "links"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_System_Console",
+  "Win32_UI_WindowsAndMessaging",
+] }

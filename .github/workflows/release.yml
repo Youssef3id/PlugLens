@@ -49,6 +49,7 @@ jobs:
           mv in/linux/pluglens_*_amd64.deb out/pluglens_amd64.deb
           mv in/linux/pluglens-*-linux-x86_64.tar.gz out/pluglens-linux-x86_64.tar.gz
           mv in/ipa/PlugLens.ipa out/
+          mv in/windows/PlugLens-Setup.exe out/
           cp scripts/install.sh scripts/iphone.sh out/
           cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v7
