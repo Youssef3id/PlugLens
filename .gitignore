@@ -14,3 +14,5 @@
 /android/local.properties
 *.jks
 *.keystore
+/ios/Support/Store-Info.plist
+*.p8

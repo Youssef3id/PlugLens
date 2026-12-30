@@ -1,0 +1,18 @@
+# The App Store version: project.yml plus one small ad on the start screen.
+# `ios/store.sh` uses it. Every other build has no ads and does not contain Google's library.
+include: project.yml
+packages:
+  GoogleMobileAds:
+    url: https://github.com/googleads/swift-package-manager-google-mobile-ads.git
+    exactVersion: 13.13.0
+targets:
+  PlugLens:
+    dependencies:
+      - package: GoogleMobileAds
+    settings:
+      base:
+        INFOPLIST_FILE: Support/Store-Info.plist
+        # Google's own test ads. Only the upload in app-store.yml uses our real ones: tapping
+        # your own real ads can close the AdMob account.
+        ADMOB_APP_ID: ca-app-pub-3940256099942544~1458002511
+        ADMOB_BANNER_ID: ca-app-pub-3940256099942544/2435281174

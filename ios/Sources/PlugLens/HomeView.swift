@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The first screen: what to do. Nothing uses the camera before the user chooses.
 struct HomeView: View {
+    @ObservedObject var ads: Ads
     let sharing: Bool
     let pairing: Pairing?
     let open: (Page) -> Void
@@ -26,6 +27,7 @@ struct HomeView: View {
                 HStack(spacing: 24) {
                     Link("Help", destination: Brand.site)
                     Link("Privacy", destination: Brand.site.appendingPathComponent("privacy.html"))
+                    if ads.hasChoices { Button("Ad choices") { ads.showChoices() } }
                 }
                 .font(.footnote)
                 .padding(.top, 12)
@@ -36,6 +38,12 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
         }
         .tint(Brand.text)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Not while sharing: the ad would be on the computer's screen too.
+            if ads.ready, !sharing {
+                AdBanner().frame(maxWidth: .infinity).padding(.vertical, 6).background(Brand.back)
+            }
+        }
     }
 
     private func choice(_ page: Page, _ title: String, _ symbol: String, _ text: String, live: Bool = false) -> some View {

@@ -12,7 +12,8 @@ Debian, Fedora, Arch and openSUSE.
   picture, to record in OBS
 - Encrypted Wi-Fi, paired by scanning a QR code
 - Private: the video goes straight from the phone to the PC, never through a server
-- Free and open source, without ads or accounts
+- Free and open source, without accounts. The builds here have no ads; the App Store version, once it is
+  out, will have one small ad on the start screen
 
 > Early version. The iPhone app is tested on an iPhone 12 Pro Max, the PC app on CachyOS with an
 > NVIDIA card. The Android app has only run in the emulator so far. Please

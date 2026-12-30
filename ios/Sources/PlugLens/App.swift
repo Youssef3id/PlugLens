@@ -7,6 +7,7 @@ enum Page { case home, webcam, share, record }
 struct PlugLensApp: App {
     @StateObject private var server = LinkServer()
     @StateObject private var sharing = Sharing()
+    @StateObject private var ads = Ads()
     @State private var volume = PhoneVolume()
     @State private var page = Page.home
     @State private var scanning = false
@@ -18,7 +19,7 @@ struct PlugLensApp: App {
             Group {
                 switch page {
                 case .home:
-                    HomeView(sharing: sharing.on, pairing: server.pairing, open: { page = $0 },
+                    HomeView(ads: ads, sharing: sharing.on, pairing: server.pairing, open: { page = $0 },
                              scan: { scanning = true }, forget: { server.pair(with: nil) })
                 case .webcam:
                     WebcamView(server: server, back: { page = .home }, scan: { scanning = true })
@@ -57,6 +58,7 @@ struct PlugLensApp: App {
         if phase == .background { server.stop() }
         guard phase == .active else { return }
         sharing.check()
+        ads.start()
         // By then `ScreenShare` has answered whether it is running.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { setVolume() }
         if page == .webcam { server.start() }

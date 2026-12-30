@@ -1,4 +1,4 @@
-# Builds the iPhone app on a rented Mac. Start it by hand in the Actions tab.
+# Builds the App Store version on a rented Mac. Start it by hand in the Actions tab.
 # Without "upload" it only checks that the app builds, which needs no Apple account.
 # With "upload" it signs the app and sends it to App Store Connect; see docs/store/README.md.
 name: App Store
@@ -19,8 +19,8 @@ jobs:
       run:
         working-directory: ios
     steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen && bash store.sh
       - name: Check that it builds
         if: ${{ !inputs.upload }}
         run: |
@@ -30,6 +30,9 @@ jobs:
           plutil -p "$app/Info.plist"
           test -f "$app/Assets.car"
           test -f "$app/PrivacyInfo.xcprivacy"
+          test -d "$app/PlugIns/ScreenShare.appex"
+          plutil -extract GADApplicationIdentifier raw "$app/Info.plist" | grep '^ca-app-pub-'
+          plutil -extract NSCameraUsageDescription raw "$app/Info.plist"
       - name: Sign and upload
         if: ${{ inputs.upload }}
         env:
@@ -37,7 +40,13 @@ jobs:
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           KEY: ${{ secrets.ASC_KEY_P8 }}
+          # Our real ads. Not secret: everyone can read these in the app.
+          ADMOB_APP_ID: ca-app-pub-1136101796342842~4958397642
+          ADMOB_BANNER_ID: ca-app-pub-1136101796342842/6297052559
         run: |
+          for name in TEAM_ID KEY_ID ISSUER_ID KEY; do
+            [[ -n "${!name}" ]] || { echo "::error::$name is missing, see docs/store/README.md"; exit 1; }
+          done
           key="$RUNNER_TEMP/key.p8"
           trap 'rm -f "$key"' EXIT
           (umask 077; printf '%s\n' "$KEY" > "$key")
@@ -45,7 +54,8 @@ jobs:
                  -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
           xcodebuild archive -project PlugLens.xcodeproj -scheme PlugLens \
             -destination 'generic/platform=iOS' -archivePath build/PlugLens.xcarchive \
-            DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${login[@]}"
+            DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            ADMOB_APP_ID="$ADMOB_APP_ID" ADMOB_BANNER_ID="$ADMOB_BANNER_ID" "${login[@]}"
           plutil -create xml1 build/export.plist
           plutil -insert method -string app-store-connect build/export.plist
           plutil -insert destination -string upload build/export.plist

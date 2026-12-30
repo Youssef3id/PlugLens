@@ -126,7 +126,7 @@ Users install `PlugLens.apk` from the GitHub release. Wi-Fi needs nothing else; 
 
 ## Milestone 7: publish as open source
 
-Free for everyone, without ads, under the GPL-3.0. People install it from GitHub: one command on the
+Free for everyone under the GPL-3.0; only the App Store version has an ad. People install it from GitHub: one command on the
 PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
 
 - [x] License, install scripts, guides, automatic checks and releases (written)
@@ -140,7 +140,11 @@ PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
       sound, both cameras, 4K, turning the phone, saving to Photos, then the webcam again)
 - [x] Privacy manifest, encryption answer, iPhone only, icon catalogue
 - [x] App Store build on a rented Mac: "App Store" in GitHub Actions
-- [ ] Sign and upload that build (needs the developer account)
+- [x] App Store version with one small ad on the start screen (written; `ios/store.yml`)
+- [ ] Build that version on the Mac: GitHub > Actions > App Store, without "upload"
+- [ ] You: the steps in `docs/store/README.md` for the Apple account and AdMob
+- [ ] Sign and upload that build
+- [ ] Test on the iPhone with TestFlight: the ad, the consent question in Europe, and no ad while sharing the screen
 - [x] Store texts and the steps to submit: `docs/store/README.md`
 - [ ] You: real screenshots for `scripts/store-screenshots.sh`, and a demo video for the reviewer
 - [x] `.deb` package and a one-command install script
@@ -148,7 +152,7 @@ PC, an APK on Android, and `iphone.sh` with their own Apple ID on the iPhone.
 - [x] Publish `site/` (help and privacy policy): https://youssef3id.github.io/pluglens-site/
       After changing `site/`, copy it to the public repo `pluglens-site` too
 - [ ] Landing page: screenshots, demo video, PC install steps
-- [ ] Only for the App Store: join the Apple Developer Program (about $99 a year)
+- [x] Only for the App Store: a developer account
 - [x] Windows 10: the app, the iPhone cable, Wi-Fi, an installer, and help with Apple's driver.
       OBS makes the webcam from the mirror window. Tested under Wine only so far
 - [ ] You: try it on a real Windows 10 PC with the iPhone on the cable and by Wi-Fi
